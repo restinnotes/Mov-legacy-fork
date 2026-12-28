@@ -482,6 +482,7 @@ def build_catalog_db(openopus_path, wd_rows, out_dir, zh_enrichment=None):
 
         wd_added = 0
         oo_enriched = 0
+        explicit_composers = set()
         for cur in merged_wd.values():
             wd_id = "wd:" + cur["qid"]
             canon_id = db.canon(wd_id)
@@ -514,12 +515,15 @@ def build_catalog_db(openopus_path, wd_rows, out_dir, zh_enrichment=None):
                     oo_enriched += 1
                     continue
 
-            # Preserve reviewed/OpenOpus entity role boundaries: never add an unreviewed
-            # composer role to a reviewed performer-only artist (Furtwangler, Fischer, Gould)
-            # or a performer role to a reviewed composer-only artist (Bach, Brahms, R. Strauss).
+            # Keep secondary composer identities for explicit credits. Do not give
+            # a bare performer name a second automatic vote in title recognition.
             existing_kinds = seed_kinds_by_id.get(canon_id)
             if existing_kinds is not None and cur["kind"] not in existing_kinds:
-                continue
+                if cur["kind"] != "composer" or "performer" not in existing_kinds or db.canon(wd_id) != canon_id:
+                    continue
+                explicit_composers.add(canon_id)
+            if cur["qid"] == "Q272184":
+                aliases.append("Henryk Wieniawski")
             # Do not let an obscure homonym with the exact same canonical name steal a reviewed
             # major composer/orchestra (e.g. Dresden violinist Franz Schubert Q322989, dup Philharmonia Q12077267).
             reviewed_owner = seed_names_by_kind.get(cur["kind"], {}).get(norm_name)
@@ -548,6 +552,8 @@ def build_catalog_db(openopus_path, wd_rows, out_dir, zh_enrichment=None):
 
         print("Building normalized alias index...", flush=True)
         db.create_aliases()
+        conn.executemany("DELETE FROM refs WHERE kind='composer' AND id=?",
+                         ((key,) for key in sorted(explicit_composers)))
         conn.commit()
 
         # Export lean read-only SQLite for Android assets

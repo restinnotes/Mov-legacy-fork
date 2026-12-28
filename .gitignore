@@ -22,7 +22,9 @@ local.properties
 /.ck/
 /.tmp/
 /tools/*
+!/tools/android-test/
 !/tools/power-test.ps1
+!/tools/build_manual.py
 /.kotlin/
 demo
 .idea
@@ -51,3 +53,5 @@ AGENTS.md
 
 
 !/tools/classical-catalog/
+/docs/Mov-*.html
+/docs/settings-mockup.html
