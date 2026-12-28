@@ -1,4 +1,4 @@
-[English](./README_EN.md) | [中文](./README.md)
+[English](./UPSTREAM_README_EN.md) | [中文](./UPSTREAM_README.md)
 
 <h1 align="center">NeriPlayer (音理音理!)</h1>
 
@@ -20,10 +20,6 @@
   <a href="https://t.me/neriplayer_ci">
     <img alt="CI Builds" src="https://img.shields.io/badge/CI_Builds-@neriplayer__ci-orange" />
   </a>
-</p>
-
-<p>
-  <img src="icon/neriplayer.svg" width="260" alt="NeriPlayer logo" />
 </p>
 
 <p>

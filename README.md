@@ -7,10 +7,11 @@
 </p>
 
 <h1 align="center">Mov.</h1>
-<p align="center">面向古典乐迷的 Android 播放器</p>
+<p align="center">面向古典乐迷的音乐播放器</p>
 
-<h3 align="center"><a href="https://mov.restinnotes.me/">下载安卓版</a></h3>
-<p align="center">Android 9+ · 18.7 MB · arm64</p>
+<h3 align="center"><a href="https://mov-download.pages.dev/">下载 Android / Windows 版</a></h3>
+<p align="center">Android 9+ arm64 · Windows 10 / 11 x64</p>
+<p align="center"><a href="https://mov-download.pages.dev/help/features">功能一览</a> · <a href="https://mov-download.pages.dev/help/guide">使用指南</a> · <a href="https://mov-download.pages.dev/help/privacy">隐私与联网</a></p>
 
 ---
 
