@@ -136,6 +136,7 @@ import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Timer
 import moe.ouom.neriplayer.ui.component.classical.rememberClassicalTitleDisplay
+import moe.ouom.neriplayer.ui.component.classical.rememberSingleBiliTitle
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -247,6 +248,7 @@ import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.core.download.shouldHideRemoteDownloadAction
 import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.core.player.playback.PlaybackOrderMode
 import moe.ouom.neriplayer.core.player.download.AudioDownloadManager
 import moe.ouom.neriplayer.core.player.metadata.resolveLocalFirstLyricText
 import moe.ouom.neriplayer.core.player.playback.BiliVideoSkipPlaybackController
@@ -334,6 +336,7 @@ import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.ui.screen.classical.ClassicalSourcePane
+import moe.ouom.neriplayer.ui.component.classical.rememberPlayingChapters
 import moe.ouom.neriplayer.ui.viewmodel.source.ClassicalSourceViewModel
 import moe.ouom.neriplayer.ui.haptic.HapticFeedbackEffect
 import moe.ouom.neriplayer.ui.haptic.HapticFilledIconButton
@@ -877,8 +880,8 @@ private fun NowPlayingQueueRow(
     val coverUrl = remember(song, context) { song.displayCoverUrl(context) }
     var showMoreMenu by remember { mutableStateOf(false) }
     val classicalRow = if (classical) {
-        remember(song, compactPart, showPartArtist) {
-            val rawTitle = song.displayName()
+        val rawTitle = rememberSingleBiliTitle(song) ?: song.displayName()
+        remember(song, compactPart, showPartArtist, rawTitle) {
             val credit = classicalRecordingCredit(song)
             val uploader = credit.uploader ?: credit.platform
             if (compactPart) {
@@ -1938,6 +1941,7 @@ internal fun resolveNowPlayingPlaybackSourceType(
     if (isLocalSong || isNeteaseLocalFallback) return PlaybackSourceType.LOCAL
 
     when (playbackAudioSource) {
+        PlaybackAudioSource.QQ -> return PlaybackSourceType.QQ
         PlaybackAudioSource.NETEASE -> return PlaybackSourceType.NETEASE
         PlaybackAudioSource.BILIBILI -> return PlaybackSourceType.BILIBILI
         PlaybackAudioSource.YOUTUBE_MUSIC -> return PlaybackSourceType.YOUTUBE_MUSIC
@@ -2169,7 +2173,6 @@ fun NowPlayingScreen(
     val displayedQueue = remember(displayedQueueItems) { displayedQueueItems.map { it.song } }
     val currentIndexInDisplay = queueDisplayState.currentDisplayIndex
 
-    var shareRequest by remember { mutableStateOf<Pair<SongItem, List<SongItem>>?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
     var collectionSong by remember { mutableStateOf<SongItem?>(null) }
     val collectionRepo = remember(context) { LocalPlaylistRepository.getInstance(context) }
@@ -3321,8 +3324,9 @@ fun NowPlayingScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             BoxWithConstraints {
+                                val displayTitle = currentSong?.let { rememberSingleBiliTitle(it) ?: it.displayName() }
                                 NowPlayingSongTitle(
-                                    text = currentSong?.customName ?: currentSong?.name ?: "",
+                                    text = displayTitle.orEmpty(),
                                     marqueeEnabled = nowPlayingSongTitleMarqueeEnabled,
                                     wrap = moe.ouom.neriplayer.core.classical.ClassicalLowPower.enabled,
                                     style = MaterialTheme.typography.headlineSmall,
@@ -3342,8 +3346,7 @@ fun NowPlayingScreen(
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.action_copy_song_name)) },
                                         onClick = {
-                                            val displayName = currentSong?.customName ?: currentSong?.name
-                                            displayName?.let { text ->
+                                            displayTitle?.let { text ->
                                                 screenScope.launch {
                                                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", text)))
                                                 }
@@ -3652,6 +3655,7 @@ fun NowPlayingScreen(
                     }
                 } else {
                     if (moe.ouom.neriplayer.core.classical.ClassicalLowPower.enabled && !isLandscape) {
+                        val chapters = rememberPlayingChapters(currentSong, playerVisible, offlineMode)
                         moe.ouom.neriplayer.ui.screen.classical.ClassicalPlaybackPager(
                             visible = playerVisible,
                             source = { isActivePage, returnToPlayer ->
@@ -3662,6 +3666,7 @@ fun NowPlayingScreen(
                                     seekEnabled = playbackProgressSeekEnabled,
                                     onSeekTo = { if (playFromSourceTime(it)) returnToPlayer() },
                                     onReturnToPlayer = returnToPlayer,
+                                    chapters = chapters,
                                     isActivePage = isActivePage
                                 )
                             },
@@ -3685,6 +3690,7 @@ fun NowPlayingScreen(
                             },
                             player = { page ->
                                 moe.ouom.neriplayer.ui.screen.classical.BBPlayerPlaybackPortraitContent(
+                                    playerVisible = playerVisible,
                                     pagerCurrentPage = page,
                                     currentSong = currentSong,
                                     coverUrl = currentCoverUrl,
@@ -3707,6 +3713,9 @@ fun NowPlayingScreen(
                                         }
                                     },
                                     playbackDurationMs = durationMs,
+                                    chapters = chapters,
+                                    seekEnabled = playbackProgressSeekEnabled,
+                                    onChapterSelected = { playFromSourceTime(it) },
                                     onSeekTo = { pos -> PlayerManager.seekTo(pos) },
                                     onPrev = { PlayerManager.previous() },
                                     onNext = { PlayerManager.next() },
@@ -3715,11 +3724,8 @@ fun NowPlayingScreen(
                                     onNavigateUp = onNavigateUp,
                                     onOpenArtist = openCurrentArtist,
                                     biliUploaderByline = classicalBiliByline,
-                                    shuffleEnabled = shuffleEnabled,
-                                    onToggleShuffle = { PlayerManager.setShuffle(!shuffleEnabled) },
-                                    repeatMode = repeatMode,
-                                    onCycleRepeatMode = { PlayerManager.cycleRepeatMode() },
-                                    onShare = { currentSong?.let { shareRequest = it to displayedQueue } },
+                                    playbackMode = PlaybackOrderMode.from(repeatMode, shuffleEnabled),
+                                    onCyclePlaybackMode = PlayerManager::cyclePlaybackMode,
                                     onOpenParts = if (currentSong?.biliBvidOrNull() != null) ({ biliPartsSong = currentSong }) else null,
                                     sleepTimerActive = sleepTimerState.isActive,
                                     onOpenSleepTimer = { showSleepTimerDialog = true },
@@ -3737,16 +3743,6 @@ fun NowPlayingScreen(
                 }
             }
 
-            shareRequest?.let { (song, queuedSongs) ->
-                ShareSongAction(
-                    song = song,
-                    queue = queuedSongs,
-                    snackbarHostState = snackbarHostState,
-                    onDismissSheet = { after -> shareRequest = null; after() },
-                    launchImmediately = true
-                )
-            }
-
             // 更多选项弹窗（根层级挂载，Classical 竖屏与通用布局均可正常呼出）
             if (showMoreOptions && currentSong != null) {
                 MoreOptionsSheet(
@@ -3762,6 +3758,7 @@ fun NowPlayingScreen(
                         currentSong?.movRecordingSource() in setOf(MovRecordingSource.BILIBILI, MovRecordingSource.NETEASE)
                     ) ({ showCommentsScreen = true }) else null,
                     onEnterAlbum = onEnterAlbum,
+                    onOpenArtist = openCurrentNeteaseArtist,
                     onNavigateUp = onNavigateUp,
                     snackbarHostState = snackbarHostState,
                     lyricFontScalePage = LyricFontScalePage.COVER,
@@ -4068,7 +4065,7 @@ internal fun isYouTubeMusicArtistNavigationSource(song: SongItem): Boolean {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NeteaseArtistPickerSheet(
+internal fun NeteaseArtistPickerSheet(
     artists: List<NeteaseArtistSummary>,
     onDismiss: () -> Unit,
     onSelect: (NeteaseArtistSummary) -> Unit
@@ -4163,6 +4160,7 @@ fun MoreOptionsSheet(
     onDismiss: () -> Unit,
     onShowSongDetails: (SongItem) -> Unit = {},
     onEnterAlbum: (AlbumSummary) -> Unit,
+    onOpenArtist: (() -> Unit)? = null,
     onNavigateUp: () -> Unit,
     snackbarHostState: SnackbarHostState,
     lyricFontScalePage: LyricFontScalePage,
@@ -4263,6 +4261,11 @@ fun MoreOptionsSheet(
                             dismissSheet {
                                 onEnterAlbum(album)
                                 onNavigateUp()
+                            }
+                        },
+                        onOpenArtist = onOpenArtist?.let { open ->
+                            {
+                                dismissSheet { open() }
                             }
                         },
                         onDismissSheet = { afterHidden ->

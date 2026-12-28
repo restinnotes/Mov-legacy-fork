@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.PlayCircle
@@ -92,6 +93,8 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
 import moe.ouom.neriplayer.util.format.formatDuration
 import moe.ouom.neriplayer.util.media.fastScrollableImageRequest
 import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 
 private const val CREATOR_HEADER_BACKDROP_BLUR_RADIUS = 100f
 private const val CREATOR_HEADER_BACKDROP_SIZE_PX = 512
@@ -181,6 +184,20 @@ fun YouTubeMusicCreatorDetailScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back)
                         )
+                    }
+                },
+                actions = {
+                    val context = LocalContext.current
+                    val creatorTarget = remember(creator) { YouTubeExternalTarget.fromCreator(creator) }
+                    if (creatorTarget != null) {
+                        HapticIconButton(
+                            onClick = { YouTubeExternalNavigator.open(context, creatorTarget) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = stringResource(R.string.youtube_open_in_youtube)
+                            )
+                        }
                     }
                 },
                 windowInsets = WindowInsets.statusBars,

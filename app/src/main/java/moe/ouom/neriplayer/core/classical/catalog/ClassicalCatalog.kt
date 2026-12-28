@@ -28,6 +28,13 @@ import moe.ouom.neriplayer.core.classical.ClassicalLowPower
 import moe.ouom.neriplayer.data.model.SongItem
 import org.json.JSONObject
 
+// Read old evidence as-is. Only a complete single-page match can override a saved row.
+internal fun JSONObject.singleBiliTitle(cid: String?): String? {
+    val parts = optJSONObject("parts") ?: return null
+    if (parts.length() != 1 || (!cid.isNullOrBlank() && !parts.has(cid))) return null
+    return str("title")
+}
+
 internal data class CachedBiliPage(
     val cid: Long,
     val page: Int,
@@ -217,6 +224,7 @@ private class OfflineCatalogDb(
 }
 
 private class Runtime(private val app: Context) {
+    val reviews = ReviewStore(app)
     val db = PrivateCatalogDb(app)
     val transport = StaticHttpsTransport()
     @Volatile private var offlineCatalogDb: OfflineCatalogDb? = null
@@ -361,7 +369,7 @@ private class Runtime(private val app: Context) {
         while (keys.hasNext()) {
             val cidKey = keys.next()
             val cid = cidKey.toLongOrNull()?.takeIf { it > 0L } ?: continue
-            val part = partsObj.str(cidKey).orEmpty()
+            val part = raw.singleBiliTitle(cidKey) ?: partsObj.str(cidKey).orEmpty()
             val page = positionsObj?.optInt(cidKey, 0)?.takeIf { it > 0 } ?: 0
             val dur = durationsObj?.optInt(cidKey, 0)?.coerceAtLeast(0) ?: 0
             pages += CachedBiliPage(cid = cid, page = page, part = part, durationSec = dur)
@@ -399,13 +407,8 @@ private class Runtime(private val app: Context) {
         val rawDurationSec = cidKey?.let { raw.optJSONObject("durations")?.optInt(it, 0) } ?: 0
         val explicitCid = song.biliCidOrNull()
         val resolvedRootCid = if (explicitCid == null) cid else null
-        val fullName = when {
-            rawPart.isNotBlank() && rawTitle.isNotBlank() && raw.optJSONObject("parts")?.length() == 1 &&
-                rawPart.length < rawTitle.length / 2 -> rawTitle
-            rawPart.isNotBlank() -> rawPart
-            rawTitle.isNotBlank() -> rawTitle
-            else -> song.name
-        }
+        val singleTitle = raw.singleBiliTitle(cidKey)
+        val fullName = singleTitle ?: rawPart.ifBlank { rawTitle.ifBlank { song.name } }
         val upgradedAlbum = buildBiliSongAlbum(
             cid = explicitCid,
             bvid = bvid,
@@ -414,6 +417,7 @@ private class Runtime(private val app: Context) {
         )
         return song.copy(
             name = fullName,
+            originalName = if (singleTitle != null && song.originalName != null) singleTitle else song.originalName,
             artist = rawUploader.ifBlank { song.artist },
             album = upgradedAlbum,
             durationMs = if (song.durationMs > 0L) song.durationMs else rawDurationSec * 1000L,
@@ -432,22 +436,18 @@ private class Runtime(private val app: Context) {
         return parts.length() > 0 && parts.keys().asSequence().all { positions.optInt(it) > 0 }
     }
 
-    fun source(song: SongItem, description: String): PlayableSource {
-        val base = basicSource(song, description)
-        if (!base.groupId.startsWith("bilibili:")) return base
-        val raw = readRawBiliEvidence(base.groupId) ?: return base
-        val cid = song.biliPlaybackCidOrNull()?.toString() ?: raw.str("first")
+    fun source(base: PlayableSource, raw: JSONObject, cid: String?, singleTitle: String?): PlayableSource {
         val canonicalGroup = raw.str("bvid")?.let { "bilibili:$it" } ?: base.groupId
         val canonicalId = canonicalGroup + (cid?.takeIf { it.isNotBlank() }?.let { ":$it" } ?: "")
         val index = cid?.let { raw.optJSONObject("positions")?.optInt(it) }?.takeIf { it > 0 }
-        val partTitle = cid?.let { raw.optJSONObject("parts")?.str(it) } ?: base.partTitle
+        val partTitle = singleTitle ?: cid?.let { raw.optJSONObject("parts")?.str(it) } ?: base.partTitle
         return base.copy(
             id = canonicalId,
             groupId = canonicalGroup,
             parentTitle = listOf(raw.str("title") ?: base.parentTitle, raw.str("seasonTitle").orEmpty())
                 .filter { it.isNotBlank() }.distinct().joinToString("\n").take(1024),
             partTitle = partTitle,
-            description = description.ifBlank { raw.str("desc").orEmpty() },
+            description = base.description.ifBlank { raw.str("desc").orEmpty() },
             uploader = raw.str("up").orEmpty(),
             partIndex = index,
             partCatalogue = if (index == null) "" else biliPartCatalogue(partTitle, index) {
@@ -469,7 +469,7 @@ private class Runtime(private val app: Context) {
         val s = storeFor(base)
         val (seedVersion, seed) = seedInfo
         // The dictionary can stay byte-identical across a rules fix. Re-evaluate existing listening rows.
-        fun version() = "title-rules-12|" + seedVersion + "|" + base + "|" + (s?.stamp() ?: "local")
+        fun version() = "title-rules-14|" + seedVersion + "|" + base + "|" + (s?.stamp() ?: "local")
         val before = version()
         if (!network)
             results.find(source, before)?.let {
@@ -681,6 +681,35 @@ object ClassicalCatalog {
     internal val evidenceGenerationFlow: StateFlow<Long> = evidenceGenFlow.asStateFlow()
     internal fun listeningEvidenceGeneration(): Long = evidenceGenFlow.value
 
+    // Keep listening corrections out of the player, display cache and search.
+    internal suspend fun recognizeListening(context: Context, song: SongItem): RecordingRecognition =
+        withContext(Dispatchers.IO) {
+            val raw = recognize(context, song)
+            if (!enabled) return@withContext raw
+            val rt = runtime(context)
+            rt.reviews.apply(raw, rt.dictionary())
+        }
+
+    internal suspend fun review(context: Context) = withContext(Dispatchers.IO) {
+        val store = runtime(context).reviews
+        val version = store.revision
+        val repo = moe.ouom.neriplayer.core.di.AppContainer.playbackStatsRepo
+        val songs = moe.ouom.neriplayer.core.classical.listening.listeningSources(
+            repo.statsFlow.value, repo.dailyStatsFlow.value,
+        ).toSortedMap()
+        reviewBatch(songs.values.map { recognizeListening(context, it) }, version) to store.canUndo
+    }
+
+    internal suspend fun preview(context: Context, batch: ReviewBatch, reply: String) =
+        withContext(Dispatchers.IO) { reviewPreview(batch, reply, runtime(context).dictionary()) }
+
+    internal suspend fun submit(context: Context, batch: ReviewBatch, rows: List<ReviewChange>?, undo: Boolean) =
+        withContext(Dispatchers.IO) {
+            val store = runtime(context).reviews
+            if (undo) store.undo(batch.revision) else store.save(batch, requireNotNull(rows))
+            evidenceGenFlow.update { it + 1L }
+        }
+
     suspend fun countMissingBiliEvidence(context: Context, songs: Iterable<SongItem>): Int =
         withContext(Dispatchers.IO) {
             if (!enabled) return@withContext 0
@@ -751,6 +780,15 @@ object ClassicalCatalog {
         }
     }
 
+    internal suspend fun cachedSingleBiliTitle(context: Context, groupId: String, cid: Long?): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                runtime(context).readRawBiliEvidence(groupId)?.singleBiliTitle(cid?.toString())
+            } catch (_: android.database.SQLException) {
+                null
+            }
+        }
+
     internal suspend fun readCachedBiliSubmission(
         context: Context,
         groupId: String,
@@ -804,8 +842,12 @@ object ClassicalCatalog {
             // Sample before any evidence read, not after it: a racing update invalidates this run.
             val generation = listeningEvidenceGeneration()
             val rt = runtime(context)
+            val singleTitle: String?
             val result = try {
-                val source = rt.source(song, description)
+                val raw = rt.readRawBiliEvidence(base.groupId)
+                val cid = song.biliPlaybackCidOrNull()?.toString() ?: raw?.str("first")
+                singleTitle = raw?.singleBiliTitle(cid)
+                val source = if (raw == null) base else rt.source(base, raw, cid, singleTitle)
                 rt.recognize(source, baseUrl(context), allowNetwork)
             } catch (_: android.database.SQLException) {
                 return@withContext rt.fallback(base)
@@ -813,7 +855,7 @@ object ClassicalCatalog {
                 return@withContext rt.fallback(base)
             }
             if (!allowNetwork && generation == listeningEvidenceGeneration()) {
-                val effectiveRawTitle = if (song.biliCidOrNull() != null) {
+                val effectiveRawTitle = if (singleTitle != null || song.biliCidOrNull() != null) {
                     result.source.partTitle.ifBlank { base.partTitle }
                 } else {
                     base.partTitle

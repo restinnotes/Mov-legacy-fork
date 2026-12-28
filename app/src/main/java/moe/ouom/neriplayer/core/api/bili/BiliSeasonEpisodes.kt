@@ -37,7 +37,12 @@ internal fun parseBiliUgcSeason(season: JSONObject, includeEpisodes: Boolean): B
                     count == 1 -> listOfNotNull(entry.optJSONObject("page")?.videoPage()?.takeIf { it.cid > 0 && it.page > 0 })
                     else -> emptyList()
                 }
-                add(BiliClient.SeasonEpisode(aid, bvid, entry.optString("title").ifBlank { arc?.optString("title").orEmpty() },
+                val episodeTitle = entry.optString("title")
+                val archiveTitle = arc?.optString("title").orEmpty()
+                val title = if (count == 1 || completePages.size == 1) {
+                    archiveTitle.ifBlank { episodeTitle }
+                } else episodeTitle.ifBlank { archiveTitle }
+                add(BiliClient.SeasonEpisode(aid, bvid, title,
                     arc?.optJSONObject("author")?.optString("name").orEmpty(),
                     normalizeBiliImageUrl(arc?.optString("pic")), arc?.optInt("duration") ?: 0, completePages))
             }

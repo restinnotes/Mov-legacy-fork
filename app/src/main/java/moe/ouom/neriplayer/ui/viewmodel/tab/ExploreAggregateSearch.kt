@@ -20,7 +20,8 @@ data class AggregateProviderState(
     val loading: Boolean = false,
     val error: String? = null,
     val page: Int = 0,
-    val hasMore: Boolean = false
+    val hasMore: Boolean = false,
+    val expandedQueries: List<String> = emptyList()
 )
 
 data class AggregateSearchState(
@@ -32,12 +33,25 @@ data class AggregateSearchState(
 internal fun AggregateProviderState.acceptPage(
     page: Int,
     items: List<ExploreSearchResult>,
-    hasMore: Boolean
+    hasMore: Boolean,
+    expandedQueries: List<String> = emptyList()
 ): AggregateProviderState = AggregateProviderState(
     items = mergeAggregateProviderItems(if (page == 1) emptyList() else this.items, items),
     page = page,
-    hasMore = hasMore
+    hasMore = hasMore,
+    expandedQueries = if (page == 1) expandedQueries else this.expandedQueries
 )
+
+// Use completed requests, not the plan. A provider may reject a variant or stop early.
+internal fun ExploreUiState.visibleSearchExpansions(input: String): List<String> {
+    val display = if (aggregateEnabled) aggregate.matchQuery else searchDisplayQuery
+    if (display.isBlank() || display != input.trim()) return emptyList()
+    val keyword = if (aggregateEnabled) aggregate.keyword else searchKeyword
+    val terms = if (aggregateEnabled) aggregate.providers.values.flatMap { it.expandedQueries }
+        else expandedQueries
+    return terms.filterNot { it.equals(keyword, true) || it.equals(display, true) }
+        .distinctBy { it.lowercase() }
+}
 
 internal inline fun AggregateSearchState.updateProviderIfCurrent(
     source: ClassicalAggregateSource,
@@ -59,10 +73,12 @@ internal suspend fun <T> dispatchClassicalAggregatePage(
     page: Int,
     fetchBilibili: suspend (Int) -> T,
     fetchYouTube: suspend (Int) -> T,
+    fetchQq: suspend (Int) -> T,
     fetchNetease: suspend (Int) -> T
 ): T = when (source) {
     ClassicalAggregateSource.BILIBILI -> fetchBilibili(page)
     ClassicalAggregateSource.YOUTUBE -> fetchYouTube(page)
+    ClassicalAggregateSource.QQ -> fetchQq(page)
     ClassicalAggregateSource.NETEASE -> fetchNetease(page)
 }
 
@@ -141,6 +157,7 @@ internal fun resolveInitialSearchMode(
             } else {
                 ExploreSearchMode.Provider(SearchSource.BILIBILI)
             }
+        ClassicalDefaultSearchMode.QQ -> ExploreSearchMode.Provider(SearchSource.QQ)
         ClassicalDefaultSearchMode.NETEASE -> ExploreSearchMode.Provider(SearchSource.NETEASE)
     }
 }

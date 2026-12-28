@@ -23,6 +23,7 @@ package moe.ouom.neriplayer.ui.screen.playlist
  * Created: 2025/8/15
  */
 
+import moe.ouom.neriplayer.core.api.bili.pageTitle
 import moe.ouom.neriplayer.ui.component.classical.rememberClassicalTitleDisplay
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayNormalizer
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalMetadataLanguage
@@ -1283,7 +1284,7 @@ fun BiliPlaylistDetailScreen(
                                         modifier = Modifier.width(48.dp)
                                     )
                                     Text(
-                                        text = page.part,
+                                        text = currentPartsInfo.pageTitle(page),
                                         style = MaterialTheme.typography.bodyLarge,
                                         modifier = Modifier.weight(1f)
                                     )

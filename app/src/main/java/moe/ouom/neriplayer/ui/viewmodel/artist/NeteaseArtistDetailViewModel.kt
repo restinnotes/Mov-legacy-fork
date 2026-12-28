@@ -20,6 +20,7 @@ import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
 import moe.ouom.neriplayer.data.playlist.favorite.FAVORITE_SOURCE_NETEASE_ARTIST
 import moe.ouom.neriplayer.data.playlist.favorite.FavoritePlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.platform.netease.parseNeteaseSongFee
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.core.logging.NPLogger
 import org.json.JSONArray
@@ -330,7 +331,8 @@ class NeteaseArtistDetailViewModel(application: Application) : AndroidViewModel(
             originalCoverUrl = cover.takeIf { it.isNotBlank() },
             channelId = "netease",
             audioId = id.toString(),
-            neteaseArtists = artists
+            neteaseArtists = artists,
+            neteaseFee = parseNeteaseSongFee(song)
         )
     }
 

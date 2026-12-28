@@ -5,6 +5,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.platform.netease.parseNeteaseSongFee
 import moe.ouom.neriplayer.ui.viewmodel.artist.parseNeteaseArtistSummaries
 import org.json.JSONArray
 import org.json.JSONObject
@@ -246,7 +247,8 @@ private fun parseNeteaseHomeSong(song: JSONObject): SongItem? {
         ).takeIf { it.isNotBlank() },
         channelId = "netease",
         audioId = songId.toString(),
-        neteaseArtists = artistItems
+        neteaseArtists = artistItems,
+        neteaseFee = parseNeteaseSongFee(song)
     )
 }
 

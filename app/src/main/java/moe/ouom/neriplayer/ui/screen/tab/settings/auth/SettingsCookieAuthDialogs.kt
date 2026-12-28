@@ -48,17 +48,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.activity.auth.BiliQrLoginActivity
 import moe.ouom.neriplayer.activity.auth.YouTubeWebLoginActivity
+import moe.ouom.neriplayer.core.api.qq.QqMusic
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.ui.component.sheet.bottomSheetDragBlocker
+import moe.ouom.neriplayer.ui.screen.tab.QqLoginDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.InlineMessage
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsButton
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
@@ -245,6 +251,96 @@ internal fun SettingsYouTubeAuthDialogs(
         )
     }
 
+}
+
+@Composable
+internal fun SettingsQqAuthDialogs(
+    showSheet: Boolean,
+    initialTab: Int,
+    onDismissSheet: () -> Unit,
+    inlineMsg: String?,
+    onInlineMsgChange: (String?) -> Unit,
+    showSavedCookieDialog: Boolean = false,
+    onDismissSavedCookieDialog: () -> Unit = {},
+    onOpenSheetAtTab: (Int) -> Unit = {},
+    onLogout: (() -> Unit)? = null,
+    onSignedIn: (account: String, fromCookieImport: Boolean) -> Unit
+) {
+    val composeResources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    var showWebLogin by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    if (showSavedCookieDialog) {
+        SavedCookieActionDialog(
+            title = stringResource(R.string.settings_qq_saved_cookie_title),
+            message = stringResource(R.string.settings_qq_saved_cookie_message),
+            onDismiss = onDismissSavedCookieDialog,
+            onContinueLogin = {
+                onDismissSavedCookieDialog()
+                onOpenSheetAtTab(0)
+            },
+            onLogout = {
+                onDismissSavedCookieDialog()
+                onLogout?.invoke()
+            }
+        )
+    }
+
+    if (showSheet) {
+        SettingsCookieLoginSheet(
+            title = stringResource(R.string.qq_source),
+            initialTab = initialTab,
+            inlineMsg = inlineMsg,
+            onInlineMsgChange = onInlineMsgChange,
+            onDismiss = onDismissSheet,
+            browserTabLabel = stringResource(R.string.login_qr),
+            browserButtonLabel = stringResource(R.string.qq_login),
+            browserHintContent = {
+                Text(
+                    stringResource(R.string.qq_authHint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            cookieLabel = stringResource(R.string.qq_credential),
+            onBrowserLogin = {
+                onInlineMsgChange(null)
+                showWebLogin = true
+            },
+            onSaveCookie = { rawCookie ->
+                if (rawCookie.isBlank()) {
+                    onInlineMsgChange(composeResources.getString(R.string.auth_cookie_empty))
+                } else if (!saving) {
+                    saving = true
+                    onInlineMsgChange(null)
+                    scope.launch {
+                        try {
+                            val account = QqMusic.setAccount(rawCookie)
+                            onSignedIn(account, true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            onInlineMsgChange(composeResources.getString(R.string.qq_invalid))
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showWebLogin) {
+        QqLoginDialog(
+            onDismiss = { showWebLogin = false },
+            onSignedIn = { account ->
+                showWebLogin = false
+                onInlineMsgChange(null)
+                onSignedIn(account, false)
+            }
+        )
+    }
 }
 
 @Composable

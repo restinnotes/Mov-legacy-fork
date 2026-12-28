@@ -501,6 +501,7 @@ class PlaybackStatsRepository private constructor(private val app: Context) {
         zone: ZoneId = ZoneId.systemDefault(),
         clockContinuous: Boolean = true
     ) {
+        if (!app.getSharedPreferences("mov_listening", Context.MODE_PRIVATE).getBoolean("record", true)) return
         mutex.withLock {
             val now = measuredAt ?: System.currentTimeMillis()
             val clearBarrier = _statsClearedAt.value

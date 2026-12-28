@@ -13,11 +13,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.core.api.bili.biliBvidOrNull
+import moe.ouom.neriplayer.core.api.bili.biliPlaybackCidOrNull
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalCatalog
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayFields
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayNormalizer
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.stableKey
+
+/** Repair legacy Bili row titles from local evidence without fetching or rewriting playlists. */
+@Composable
+internal fun rememberSingleBiliTitle(song: SongItem): String? {
+    if (!ClassicalCatalog.enabled || !song.customName.isNullOrBlank()) return null
+    val bvid = song.biliBvidOrNull() ?: return null
+    val cid = song.biliPlaybackCidOrNull()
+    val app = LocalContext.current.applicationContext
+    val generation by ClassicalCatalog.evidenceGenerationFlow.collectAsStateWithLifecycle()
+    var title by remember(bvid, cid) { mutableStateOf<String?>(null) }
+    LaunchedEffect(app, bvid, cid, generation) {
+        title = ClassicalCatalog.cachedSingleBiliTitle(app, "bilibili:$bvid", cid)
+    }
+    return title
+}
 
 // Visible lazy-list rows can mount together. Limit local recognition without an app-wide worker.
 private val classicalDisplayJobs = Semaphore(2)

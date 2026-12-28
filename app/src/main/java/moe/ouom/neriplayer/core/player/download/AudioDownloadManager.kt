@@ -323,6 +323,8 @@ object AudioDownloadManager {
         }
     }
 
+    internal class QqDownloadUnavailableException(message: String) : IOException(message)
+
     private data class ResolvedDownloadSource(
         val url: String,
         val mimeType: String? = null,
@@ -1175,6 +1177,7 @@ object AudioDownloadManager {
 
                     val isYouTubeMusic = isYouTubeMusicSong(song)
                     val isBili = song.album.startsWith(PlayerManager.BILI_SOURCE_TAG)
+                    val isQq = song.channelId.equals("qq", ignoreCase = true)
                     var attemptNumber = 1
                     var activeTransportKind: DownloadTransportKind? = null
                     var activeWorkingFileName: String? = null
@@ -1191,6 +1194,7 @@ object AudioDownloadManager {
                                     avoidDirect = avoidYouTubeDirectSource
                                 )
                                 isBili -> resolveBili(song)
+                                isQq -> resolveQq(context, song)
                                 else -> resolveNetease(song.id)
                             }
                             if (resolved == null) {
@@ -1273,6 +1277,10 @@ object AudioDownloadManager {
                                 // 整档单请求会被 googlevideo 全量下载风控 403(同一直链能 range 播放却下不了)
                                 // 直链下载改由 resolveDownloadTransportKind/singleThreadDownload 统一走分块 range
                                 // 显式整档头会命中 hasExplicitRangeHeader 反而退回 DIRECT, 故此处不再设置
+                            } else if (isQq) {
+                                reqBuilder
+                                    .header("Referer", "https://y.qq.com/")
+                                    .header("User-Agent", "Mozilla/5.0")
                             }
 
                             val request = reqBuilder.build().let { request ->
@@ -2193,7 +2201,7 @@ object AudioDownloadManager {
     }
 
     internal fun shouldRetryTransientDownloadFailure(error: Throwable): Boolean {
-        if (error is java.util.concurrent.CancellationException) {
+        if (error is java.util.concurrent.CancellationException || error is QqDownloadUnavailableException) {
             return false
         }
         if (error is ChunkRequestIOException) {
@@ -2524,6 +2532,7 @@ object AudioDownloadManager {
             }
             val isYouTubeMusic = isYouTubeMusicSong(song)
             val isBili = song.album.startsWith(PlayerManager.BILI_SOURCE_TAG)
+            val isQq = song.channelId.equals("qq", ignoreCase = true)
 
             when {
                 isYouTubeMusic -> {
@@ -2531,7 +2540,20 @@ object AudioDownloadManager {
                         lyricText = downloadYouTubeMusicLyrics(song)
                     }
                 }
-                isBili -> { /* B站暂无歌词源 */ }
+                isBili -> Unit
+                isQq -> {
+                    val downloaded = downloadQqLyrics(
+                        song = song,
+                        shouldFetchPrimaryLyric = shouldFetchPrimaryLyric && lyricText == null,
+                        shouldFetchTranslatedLyric = shouldFetchTranslatedLyric && translatedText == null
+                    )
+                    if (lyricText == null && shouldFetchPrimaryLyric) {
+                        lyricText = downloaded.lyricText
+                    }
+                    if (translatedText == null && shouldFetchTranslatedLyric) {
+                        translatedText = downloaded.translatedText
+                    }
+                }
                 else -> {
                     val downloaded = downloadNeteaseLyrics(
                         song = song,
@@ -3058,6 +3080,49 @@ object AudioDownloadManager {
         val mime = chosen.mimeType
         val ext = mimeToExt(mime)
         return ResolvedDownloadSource(url = url, mimeType = mime, fileExtensionHint = ext)
+    }
+
+    private suspend fun resolveQq(
+        context: Context,
+        song: SongItem
+    ): ResolvedDownloadSource {
+        val mid = song.audioId?.trim()?.takeIf(String::isNotBlank)
+            ?: throw QqDownloadUnavailableException(context.getString(R.string.qq_unavailable))
+        val playback = moe.ouom.neriplayer.core.api.qq.QqMusic.resolve(mid)
+        val rawUrl = playback.url?.takeIf(String::isNotBlank)
+            ?: throw QqDownloadUnavailableException(context.getString(playback.message))
+        val url = ensureHttps(rawUrl)
+        val mime = playback.audio?.mimeType ?: guessMimeFromUrl(url)
+        val ext = mime?.let(::mimeToExt) ?: extFromUrl(url)
+        return ResolvedDownloadSource(
+            url = url,
+            mimeType = mime,
+            fileExtensionHint = ext,
+            durationMs = song.durationMs.takeIf { it > 0L }
+        )
+    }
+
+    private suspend fun downloadQqLyrics(
+        song: SongItem,
+        shouldFetchPrimaryLyric: Boolean,
+        shouldFetchTranslatedLyric: Boolean
+    ): DownloadedLyrics {
+        if (!shouldFetchPrimaryLyric && !shouldFetchTranslatedLyric) {
+            return DownloadedLyrics()
+        }
+        val mid = song.audioId?.trim()?.takeIf(String::isNotBlank) ?: return DownloadedLyrics()
+        return try {
+            val details = AppContainer.qqMusicSearchApi.getNativeSongInfo(mid)
+            DownloadedLyrics(
+                lyricText = details.lyric?.takeIf { shouldFetchPrimaryLyric && it.isNotBlank() },
+                translatedText = details.translatedLyric?.takeIf { shouldFetchTranslatedLyric && it.isNotBlank() }
+            )
+        } catch (cancellation: java.util.concurrent.CancellationException) {
+            throw cancellation
+        } catch (e: Exception) {
+            NPLogger.w(TAG, "QQ 音乐歌词下载失败: ${song.name} - ${e.message}")
+            DownloadedLyrics()
+        }
     }
 
     private data class DownloadedLyrics(

@@ -153,6 +153,8 @@ import moe.ouom.neriplayer.ui.viewmodel.playlist.NeteaseCollectionDetailUiState
 import moe.ouom.neriplayer.ui.viewmodel.playlist.NeteaseCollectionDetailViewModel
 import moe.ouom.neriplayer.ui.viewmodel.playlist.NeteaseCollectionHeader
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.PlaylistSummary
 import moe.ouom.neriplayer.ui.util.rememberSongDisplayCoverUrl
@@ -1160,13 +1162,22 @@ private fun SongRow(
         }
 
         Column(Modifier.weight(1f)) {
-            Text(
-                text = song.displayName(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium,
-                color = playlistModernListPrimaryContentColor()
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = song.displayName(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = playlistModernListPrimaryContentColor(),
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                song.neteaseAccessTag()?.let { tag ->
+                    NeteaseVipBadge(tag = tag)
+                }
+            }
             Text(
                 text = listOfNotNull(
                     song.displayArtist().takeIf { it.isNotBlank() },

@@ -2360,6 +2360,11 @@ object GlobalDownloadManager {
                     return@launch
                 }
                 NPLogger.e(TAG, "下载失败: ${song.name} - ${error.message}", error)
+                if (error is AudioDownloadManager.QqDownloadUnavailableException && !error.message.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(appContext, error.message, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
                 updateTaskStatus(
                     songKey,
                     DownloadStatus.FAILED,

@@ -113,7 +113,7 @@ internal fun mergeBiliSearchWorks(
             for (page in pages) {
                 val matches = byCid[page.cid].orEmpty()
                 val active = matches.firstOrNull { it.index == currentIndex }
-                val part = buildBiliPartSong(page, work.aid, work.bvid, work.title, work.ownerName, work.coverUrl)
+                val part = buildBiliPartSong(page, work.aid, work.bvid, work.title, work.ownerName, work.coverUrl, pages.size)
                 if (active != null) {
                     selected = size
                     add(tapped.withBiliPageMetadata(part, isMultiPart = pages.size > 1))
@@ -150,7 +150,11 @@ internal fun SongItem.withBiliPageMetadata(part: SongItem, isMultiPart: Boolean)
         )
     } else part.album
     return copy(
-        name = if (usePartTitle) part.name else name,
+        name = when {
+            !isMultiPart && archiveTitle != null -> part.name
+            usePartTitle -> part.name
+            else -> name
+        },
         durationMs = part.durationMs.takeIf { it > 0L } ?: durationMs,
         album = albumWithPage
     )

@@ -46,7 +46,7 @@ data class BiliPartsMergeResult(
  *
  * - Aborts (null) when the playing item no longer matches [tappedKey].
  * - Parts already present anywhere in the queue (same bvid + cid) are skipped.
- * - Single-part videos merge to nothing (null).
+ * - Single-part videos can repair a stale title without adding or moving rows.
  * Pure function, unit tested.
  */
 fun mergeBiliVideoPartsAfterCurrent(
@@ -58,8 +58,17 @@ fun mergeBiliVideoPartsAfterCurrent(
 ): BiliPartsMergeResult? {
     val tapped = queue.getOrNull(currentIndex) ?: return null
     if (tapped.stableKey() != tappedKey) return null
-    if (parts.size <= 1) return null
+    if (parts.isEmpty()) return null
     val tappedBvid = tapped.biliBvidOrNull() ?: return null
+    if (parts.size == 1) {
+        val part = parts.single()
+        val cid = resolvedRootCid ?: tapped.biliPlaybackCidOrNull()
+        if (part.biliBvidOrNull() != tappedBvid || (cid != null && cid != part.biliCidOrNull())) return null
+        if (part.biliVideoTitleOrNull() == null || tapped.name == part.name) return null
+        val updated = queue.toMutableList()
+        updated[currentIndex] = tapped.withBiliPageMetadata(part, isMultiPart = false)
+        return BiliPartsMergeResult(updated, currentIndex)
+    }
     // Search results represent a whole video without a CID. Playback resolves
     // those to the matching page (or P1); retain that item's stable identity so
     // the active media remains valid while completing the rest of the work.
@@ -236,8 +245,7 @@ internal val sharedBiliVideoInfoCache = BiliVideoInfoCache()
  *
  * Called in background right after a direct tap starts playback: the tapped
  * part keeps playing, missing sibling parts are inserted right after it.
- * Aborts when the user has moved on (song key mismatch) or the video is
- * single-part. Returns true when the queue changed.
+ * Aborts when the user has moved on (song key mismatch). Returns true when the queue changed.
  */
 internal suspend fun PlayerManager.expandBiliVideoPartsAfterCurrent(
     tappedKey: String,
@@ -253,7 +261,7 @@ internal suspend fun PlayerManager.expandBiliVideoPartsAfterCurrent(
         ?: runCatching { client.getVideoBasicInfoByBvid(bvid) }.getOrNull()
             ?.also { infoCache.put(bvid, it) }
         ?: return false
-    if (info.pages.size <= 1) return false
+    if (info.pages.isEmpty()) return false
     if (currentSongFlow.value?.stableKey() != tappedKey) return false
     val parts = buildBiliVideoPartSongs(info, tapped.coverUrl.orEmpty())
     return withContext(Dispatchers.Main.immediate) {

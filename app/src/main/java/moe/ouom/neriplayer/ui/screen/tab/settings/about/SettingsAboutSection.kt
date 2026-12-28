@@ -36,7 +36,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.AutoAwesome
+import moe.ouom.neriplayer.ui.onboarding.MovWelcomeOnboardingController
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -72,6 +77,26 @@ internal fun SettingsAboutContent(
     onOpenGitHubRepo: () -> Unit
 ) {
     SettingsAboutIntroItem()
+    val showManual = remember { mutableStateOf(false) }
+    ListItem(
+        leadingContent = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
+        headlineContent = { Text("使用指南") },
+        supportingContent = { Text("实机截图与常见问题") },
+        modifier = Modifier.settingsItemClickable { showManual.value = true },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+    ListItem(
+        leadingContent = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+        headlineContent = { Text("新手引导") },
+        supportingContent = { Text("重新查看平台关联、Mov. 云同步与上手提示") },
+        modifier = Modifier.settingsItemClickable { MovWelcomeOnboardingController.requestReplay() },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+    if (showManual.value) {
+        MovManualDialog { showManual.value = false }
+    }
+    ListeningStatsSetting()
+    MovUpdate(settings = true)
     SettingsBuildUuidItem(onCopyValue)
     SettingsVersionItem(
         devModeEnabled = devModeEnabled,

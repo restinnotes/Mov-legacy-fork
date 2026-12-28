@@ -72,6 +72,27 @@ private fun SmartPlaylistTrackEntry?.smartDisplaySubmission(): String? = this?.l
     entry.song.biliBvidOrNull()?.let { "bilibili:$it" } ?: entry.submissionId
 }
 
+/** A work name can title a whole submission only when it applies to every part. */
+internal fun smartComposerHeaderEntries(entries: List<SmartPlaylistTrackEntry>): List<SmartPlaylistTrackEntry> {
+    val headers = entries.toMutableList()
+    var start = 0
+    while (start < entries.size) {
+        val first = entries[start]
+        val submission = first.smartDisplaySubmission()
+        var end = start + 1
+        var mixedWorks = false
+        while (submission != null && end < entries.size && entries[end].smartDisplaySubmission() == submission) {
+            if (entries[end].groupLabel != first.groupLabel) mixedWorks = true
+            end++
+        }
+        if (mixedWorks) {
+            for (index in start until end) headers[index] = entries[index].copy(groupLabel = null)
+        }
+        start = end
+    }
+    return headers
+}
+
 private class SmartPlaylistSnapshot(
     val topic: HistoryTopic? = null,
     val heard: List<SmartPlaylistTrackEntry> = emptyList(),
@@ -219,7 +240,12 @@ internal fun SmartPlaylistDetailScreen(
             }
         })
     }
-    val hasNamedGroup = remember(detail.heard) { detail.heard.any { !it.groupLabel.isNullOrBlank() } }
+    // Keep the original work labels for version comparisons above.
+    val headerEntries = remember(detail.heard, topic?.dimension) {
+        if (topic?.dimension == ListeningDimension.COMPOSER) smartComposerHeaderEntries(detail.heard)
+        else detail.heard
+    }
+    val hasNamedGroup = remember(headerEntries) { headerEntries.any { !it.groupLabel.isNullOrBlank() } }
     var saveState by remember(topicKey) { mutableStateOf(SaveState.READY) }
     var showRemoveDialog by remember(topicKey) { mutableStateOf(false) }
     var removing by remember(topicKey) { mutableStateOf(false) }
@@ -403,9 +429,9 @@ internal fun SmartPlaylistDetailScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                val entry = detail.heard.getOrNull(index)
-                val previous = detail.heard.getOrNull(index - 1)
-                val next = detail.heard.getOrNull(index + 1)
+                val entry = headerEntries.getOrNull(index)
+                val previous = headerEntries.getOrNull(index - 1)
+                val next = headerEntries.getOrNull(index + 1)
                 val submission = entry.smartDisplaySubmission()
                 val repeatSubmission = entry != null && smartSameSubmissionGroup(
                     entry.groupLabel, submission, previous?.groupLabel, previous.smartDisplaySubmission(),

@@ -36,7 +36,8 @@ class ClassicalRecordingCreditTest {
     fun hidingArtistSearchDoesNotRemoveArtistTypeFromOfficialOrLinks() {
         assertEquals(100, NeteaseExploreSearchType.ARTIST.apiType)
         assertEquals(NeteaseExploreSearchType.SONG, NeteaseExploreSearchType.ARTIST.forClassical())
-        assertEquals(4, classicalNeteaseSearchTypes.size)
+        assertEquals(10, NeteaseExploreSearchType.ALBUM.apiType)
+        assertTrue(NeteaseExploreSearchType.ALBUM in classicalNeteaseSearchTypes)
         assertTrue(classicalNeteaseSearchTypes.all { it.forClassical() == it })
     }
 

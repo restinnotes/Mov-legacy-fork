@@ -69,6 +69,47 @@ class BiliSearchQueueTest {
         assertNull(mergeBiliSearchWorks(result.queue, result.currentIndex, active.stableKey(), listOf(work)))
     }
 
+    @Test fun singlePageUsesFullArchiveTitleForNewAndSavedSeasonEntries() {
+        val name = "01. Bach | Recital - Live"
+        val single = work(7, name, 1)
+        val selected = song(hit)
+        val stale = song(single, 1).copy(name = "camera_original_audio_2026_x264")
+        for (queue in listOf(listOf(selected), listOf(selected, stale))) {
+            val merged = mergeBiliSearchWorks(queue, 0, selected.stableKey(), listOf(hit, single))!!
+            val row = merged.queue.last()
+            assertEquals(name, row.name)
+            assertEquals("UP", row.artist)
+            assertEquals(stale.stableKey(), row.stableKey())
+        }
+    }
+
+    @Test fun singlePageQueueRepairKeepsPositionIdentityAndManualTitle() {
+        val single = work(7, "Concert - Archive", 1)
+        val parts = buildBiliVideoPartSongs(info(null, single), "")
+        for (page in listOf(null, 1)) {
+            val stale = song(single, page).copy(name = "final_mix_20260101", customName = "My title")
+            val before = outside("before")
+            val queue = listOf(before, stale)
+            val fixed = mergeBiliVideoPartsAfterCurrent(queue, 1, stale.stableKey(), parts)!!
+            assertEquals(1, fixed.currentIndex)
+            assertEquals(2, fixed.queue.size)
+            assertEquals(before, fixed.queue.first())
+            assertEquals(single.title, fixed.queue.last().name)
+            assertEquals("My title", fixed.queue.last().customName)
+            assertEquals(stale.stableKey(), fixed.queue.last().stableKey())
+            assertNull(mergeBiliVideoPartsAfterCurrent(fixed.queue, 1, stale.stableKey(), parts))
+        }
+        val unlisted = song(single).copy(subAudioId = "99999", name = "Other")
+        assertNull(mergeBiliVideoPartsAfterCurrent(listOf(unlisted), 0, unlisted.stableKey(), parts))
+    }
+
+    @Test fun singlePagePicksArchiveOverSeasonLabelAndRawFilename() {
+        val raw = JSONObject("""{"id":9,"sections":[{"episodes":[
+            {"aid":1,"bvid":"BV1","title":"Episode 1","arc":{"videos":1,"title":"Public concert"},
+             "page":{"cid":1,"page":1,"part":"file.mov"}}]}]}""")
+        assertEquals("Public concert", parseBiliUgcSeason(raw, true)!!.episodes.single().title)
+    }
+
     @Test fun singlePartAndUserTitleKeepTheirCurrentLabels() {
         val standalone = work(7, "Single video", 1)
         val single = song(standalone)

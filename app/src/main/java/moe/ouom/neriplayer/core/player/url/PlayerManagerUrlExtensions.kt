@@ -352,6 +352,24 @@ internal suspend fun PlayerManager.resolveSongUrl(
                 sideEffects = resolverSideEffects,
                 playbackRequestTokenOverride = playbackRequestTokenOverride
             )
+            song.channelId == "qq" -> {
+                val playback = try {
+                    moe.ouom.neriplayer.core.api.qq.QqMusic.resolve(song.audioId.orEmpty())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                playback?.url?.let {
+                    SongUrlResult.Success(it, mimeType = playback.audio?.mimeType, audioInfo = playback.audio,
+                        cacheKeyOverride = "$cacheKey-${playback.audio?.qualityKey}")
+                } ?: run {
+                    if (!suppressError) resolverSideEffects.emitError {
+                        postPlayerEvent(PlayerEvent.ShowError(getLocalizedString(playback?.message ?: R.string.qq_error)))
+                    }
+                    SongUrlResult.Failure
+                }
+            }
             else -> getNeteaseSongUrl(
                 song = song,
                 suppressError = suppressError,
@@ -440,6 +458,7 @@ internal suspend fun PlayerManager.resolveShareableListenTogetherStreamUrls(
     val resolution = when {
         isYouTubeMusicTrack(song) -> resolveYouTubeListenTogetherShareableStreams(song)
         isBiliTrack(song) -> resolveBiliListenTogetherShareableStreams(song)
+        song.channelId == "qq" -> ShareableListenTogetherStreamResolution(emptyList(), false)
         else -> resolveNeteaseListenTogetherShareableStreams(song)
     }
     val trustedUrls = trustedListenTogetherStreamUrls(

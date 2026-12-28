@@ -28,6 +28,16 @@
     <string name="sync_title">同步</string>
     <string name="sync_auto">自动同步</string>
     <string name="sync_now">立即同步</string>
+    <string name="sync_running">正在同步…</string>
+    <string name="sync_last_success">上次成功同步：%s</string>
+    <string name="sync_never_succeeded">本机尚未成功同步</string>
+    <string name="sync_problem_at">%1$s同步失败 · %2$s</string>
+    <string name="sync_problem_network">无法连接，请检查网络后重试</string>
+    <string name="sync_problem_key">请在「加密与恢复」中输入恢复码</string>
+    <string name="sync_problem_login">登录已失效，请重新登录</string>
+    <string name="sync_problem_other">请稍后重试</string>
+    <string name="sync_changes_pending">本机有新更改，等待再次同步</string>
+    <string name="sync_try_again">重试</string>
     <string name="sync_not_synced">尚未同步</string>
     <string name="sync_success">同步成功</string>
     <string name="sync_failed">同步失败</string>
@@ -89,8 +99,8 @@
     <string name="webdav_username_placeholder">your-username</string>
     <string name="webdav_password_label">密码</string>
     <string name="webdav_base_path_label">初始路径</string>
-    <string name="webdav_base_path_placeholder">backup/neriplayer</string>
-    <string name="webdav_remote_file_hint">文件将保存为名为 neriplayer-sync.json 的文件，程序会自动拼接到上面的目录下。</string>
+    <string name="webdav_base_path_placeholder">Mov</string>
+    <string name="webdav_remote_file_hint">同步文件会自动保存到上面的目录下。</string>
     <string name="webdav_validate_and_save">验证并保存</string>
     <string name="webdav_validate_success">WebDAV 配置成功</string>
     <string name="webdav_validate_failed">WebDAV 配置失败: %s</string>

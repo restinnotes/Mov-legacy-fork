@@ -6,7 +6,8 @@ enum class PlaybackAudioSource {
     LOCAL,
     NETEASE,
     BILIBILI,
-    YOUTUBE_MUSIC
+    YOUTUBE_MUSIC,
+    QQ
 }
 
 data class PlaybackQualityOption(
@@ -139,6 +140,6 @@ fun PreferredQualityKeys.forSource(source: PlaybackAudioSource): String? {
         PlaybackAudioSource.NETEASE -> netease
         PlaybackAudioSource.YOUTUBE_MUSIC -> youtube
         PlaybackAudioSource.BILIBILI -> bili
-        PlaybackAudioSource.LOCAL -> null
+        PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> null
     }
 }

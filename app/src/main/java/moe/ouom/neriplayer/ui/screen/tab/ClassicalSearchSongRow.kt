@@ -37,6 +37,8 @@ import moe.ouom.neriplayer.data.local.media.displayAlbum
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.displayArtist
 import moe.ouom.neriplayer.data.model.displayName
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingLeadingColumn
 import moe.ouom.neriplayer.ui.component.classical.unescapeRecordingText
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
@@ -137,6 +139,9 @@ internal fun ClassicalSearchSongRow(
                 line = rowText,
                 color = colors.onSurfaceVariant,
                 source = source,
+                endContent = if (song.qqAccess != null) ({ QqBadge(song) }) else song.neteaseAccessTag()?.let { tag ->
+                    { NeteaseVipBadge(tag = tag) }
+                },
             )
         }
         trailingContent()

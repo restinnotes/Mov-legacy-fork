@@ -21,7 +21,7 @@ class LibraryScreenYouTubeGateTest {
 
     @Test
     fun `classical excludes youtube and shows local and offline as peer filters in both regions`() {
-        val expected = listOf(LibraryTab.COLLECTION, LibraryTab.LOCAL, LibraryTab.BILI, LibraryTab.NETEASE, LibraryTab.OFFLINE)
+        val expected = listOf(LibraryTab.COLLECTION, LibraryTab.LOCAL, LibraryTab.BILI, LibraryTab.NETEASE, LibraryTab.QQMUSIC, LibraryTab.OFFLINE)
         assertEquals(expected, libraryTabDisplayOrder(isInternational = false, classical = true))
         assertEquals(expected, libraryTabDisplayOrder(isInternational = true, classical = true))
     }
@@ -29,7 +29,7 @@ class LibraryScreenYouTubeGateTest {
     @Test
     fun `classical omits YouTube even when YouTube is enabled`() {
         assertEquals(
-            listOf(LibraryTab.COLLECTION, LibraryTab.LOCAL, LibraryTab.BILI, LibraryTab.NETEASE, LibraryTab.OFFLINE),
+            listOf(LibraryTab.COLLECTION, LibraryTab.LOCAL, LibraryTab.BILI, LibraryTab.NETEASE, LibraryTab.QQMUSIC, LibraryTab.OFFLINE),
             libraryTabDisplayOrder(isInternational = true, youtubeEnabled = true, classical = true)
         )
     }
@@ -50,11 +50,12 @@ class LibraryScreenYouTubeGateTest {
                         LibraryTab.LOCAL,
                         LibraryTab.BILI,
                         LibraryTab.NETEASE,
+                        LibraryTab.QQMUSIC,
                         LibraryTab.OFFLINE
                     )
                     assertEquals(expected, tabs)
                     assertFalse(tabs.contains(LibraryTab.YTMUSIC))
-                    assertFalse(tabs.contains(LibraryTab.QQMUSIC))
+                    assertEquals(LibraryTab.QQMUSIC, LibraryTab.QQMUSIC.asVisibleLibraryTab(classical = true))
                 }
             }
         }

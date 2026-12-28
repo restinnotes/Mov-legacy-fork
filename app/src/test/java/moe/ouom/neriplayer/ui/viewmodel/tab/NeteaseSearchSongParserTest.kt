@@ -10,6 +10,29 @@ import org.junit.Test
 class NeteaseSearchSongParserTest {
 
     @Test
+    fun albumSearchKeepsDifferentEditionsAndCountsRawRowsForPaging() {
+        val page = parseNeteaseSearchResults(
+            """{"code":200,"result":{"albumCount":5,"albums":[
+                {"id":7,"name":"Symphonies","size":12,"picUrl":"http://cover",
+                 "artists":[{"name":"A"},{"name":"B"},{"name":"A"}],"publishTime":1609430400000},
+                {"id":7,"name":"Symphonies"},{"id":0,"name":"Invalid"},
+                {"id":8,"name":"Symphonies","artist":{"name":"C"}}
+            ]}}""", NeteaseExploreSearchType.ALBUM
+        )
+        assertEquals(4, page.receivedCount)
+        assertTrue(hasMoreNeteaseSearchResults(page, offset = 0, pageSize = 4))
+        assertEquals(listOf(
+            ExploreSearchResult.Album(AlbumSummary(7, "Symphonies", "https://cover", 12), "A / B", 2021),
+            ExploreSearchResult.Album(AlbumSummary(8, "Symphonies", "", 0), "C", null)
+        ), page.items)
+        assertEquals(page.items, mergeExploreSearchResults(page.items, page.items))
+        val empty = parseNeteaseSearchResults(
+            """{"code":200,"result":{"albumCount":0}}""", NeteaseExploreSearchType.ALBUM
+        )
+        assertTrue(empty.items.isEmpty())
+    }
+
+    @Test
     fun `search parser preserves album id and netease source metadata`() {
         val raw = """
             {

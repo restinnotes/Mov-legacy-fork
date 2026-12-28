@@ -22,7 +22,17 @@ private val SHAREABLE_CATALOG_HOSTS = setOf(
     "youtu.be",
 )
 
+private val qqSongMid = Regex("[a-zA-Z0-9]{1,64}")
+private const val QQ_SONG_PAGE = "https://y.qq.com/n/ryqq/songDetail/"
+
+internal fun SongItem.isQqMusicTrack() = channelId.equals("qq", ignoreCase = true)
+
 internal fun buildRemoteSongShareUrl(originalSong: SongItem, queue: List<SongItem>): String? {
+    // QQ's numeric SongItem.id is a local hash. Only the public MID identifies a song page.
+    if (originalSong.isQqMusicTrack()) {
+        val mid = originalSong.audioId?.trim()?.takeIf(qqSongMid::matches) ?: return null
+        return QQ_SONG_PAGE + mid
+    }
     extractYouTubeMusicVideoId(originalSong.mediaUri)?.let { videoId ->
         if (videoId.isNotBlank()) {
             return "https://music.youtube.com/watch?v=$videoId"
@@ -69,6 +79,7 @@ internal fun buildRemoteSongShareUrl(originalSong: SongItem, queue: List<SongIte
 
 internal fun isShareablePublicHttpUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
+    if (url.startsWith(QQ_SONG_PAGE)) return qqSongMid.matches(url.removePrefix(QQ_SONG_PAGE))
     val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
     if (scheme != "http" && scheme != "https") return false

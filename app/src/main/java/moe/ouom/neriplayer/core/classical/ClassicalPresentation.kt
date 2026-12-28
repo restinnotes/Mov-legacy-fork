@@ -12,7 +12,7 @@ import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository
 import moe.ouom.neriplayer.data.playlist.usage.UsageEntry
 
-internal enum class MovRecordingSource { BILIBILI, YOUTUBE, NETEASE, LOCAL, UNKNOWN }
+internal enum class MovRecordingSource { BILIBILI, YOUTUBE, NETEASE, QQ, LOCAL, UNKNOWN }
 
 internal data class ClassicalRecentPlayback(
     val key: String,
@@ -30,6 +30,7 @@ internal fun SongItem.movRecordingSource(): MovRecordingSource {
             MovRecordingSource.BILIBILI
         channelId?.lowercase(Locale.ROOT) in setOf("youtube", "youtubemusic", "youtube_music") ||
             extractYouTubeMusicVideoId(mediaUri) != null -> MovRecordingSource.YOUTUBE
+        channelId.equals("qq", ignoreCase = true) -> MovRecordingSource.QQ
         channelId.equals("netease", ignoreCase = true) ||
             album.substringBefore('|').equals(PlayerManager.NETEASE_SOURCE_TAG, ignoreCase = true) ->
             MovRecordingSource.NETEASE

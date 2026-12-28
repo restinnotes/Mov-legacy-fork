@@ -24,6 +24,7 @@ package moe.ouom.neriplayer.activity
  */
 
 
+import moe.ouom.neriplayer.data.sync.webdav.MovPlayback
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
@@ -958,6 +959,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            moe.ouom.neriplayer.ui.screen.tab.settings.about.MovUpdate()
                             NeriApp(
                                 initialThemeSnapshot = startupThemeSnapshot,
                                 launcherShortcutRequestFlow = launcherShortcutRequestFlow,
@@ -974,6 +976,7 @@ class MainActivity : ComponentActivity() {
                                     selectedAppLanguage = language
                                 }
                             )
+                            moe.ouom.neriplayer.ui.onboarding.MovWelcomeOnboardingHost()
                         }
                     }
                     }
@@ -1117,12 +1120,14 @@ class MainActivity : ComponentActivity() {
         if (safeModeActive) {
             return
         }
+        MovPlayback.foreground(application)
         AppContainer.listenTogetherSessionManager.onApplicationForegrounded()
         startPendingExternalAudioServiceIfNeeded()
     }
 
     override fun onStop() {
         if (!safeModeActive) {
+            MovPlayback.background()
             PlayerManager.flushPlaybackStatsAsync("activity_stop")
             AppContainer.listenTogetherSessionManager.onApplicationBackgrounded()
         }

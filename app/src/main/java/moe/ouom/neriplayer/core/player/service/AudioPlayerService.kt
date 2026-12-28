@@ -1574,9 +1574,19 @@ class AudioPlayerService : Service() {
         }
 
         serviceScope.launch {
-            PlayerManager.sleepTimerManager.timerState.collectSafely("sleepTimerState") {
-                updateNotification()
-                refreshIdleShutdown("sleep_timer")
+            val timer = PlayerManager.sleepTimerManager
+            var lastActive: Boolean? = null
+            var lastDisplay: Pair<SleepTimerMode, String>? = null
+            timer.timerState.collectSafely("sleepTimerState") { state ->
+                val display = state.mode to timer.formatRemainingTimeForNotification()
+                if (lastActive != state.isActive || lastDisplay != display) {
+                    updateNotification()
+                    lastDisplay = display
+                }
+                if (lastActive != state.isActive) {
+                    refreshIdleShutdown("sleep_timer")
+                    lastActive = state.isActive
+                }
             }
         }
 

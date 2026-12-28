@@ -28,14 +28,16 @@ internal data class SettingsSearchScrollAnchor(
 
 internal fun buildSettingsSearchEntries(context: Context): List<SettingsSearchEntry> {
     val pageEntries = SettingsPage.entries.map { page ->
-        val title = context.safeString(page.titleRes)
-        val description = context.safeString(page.descriptionRes)
+        // Only the first page represents the category. Keep each secondary tab searchable by name.
+        val home = page.movHomeEntry()?.takeIf { it.first == page }
+        val title = context.safeString(home?.title ?: page.titleRes)
+        val description = context.safeString(home?.description ?: page.descriptionRes)
         SettingsSearchEntry(
             id = "page:${page.name}",
             page = page,
             title = title,
             description = description,
-            tokens = listOf(title, page.name) + page.searchAliases(),
+            tokens = listOf(title, context.safeString(page.titleRes), page.name).distinct() + page.searchAliases(),
             targetId = "page:${page.name}",
             order = page.ordinal * 100
         )
@@ -489,6 +491,13 @@ internal fun manualSettingsSearchEntries(context: Context): List<SettingsSearchE
                 "qiehuanpingtai"
             ),
             order = 90
+        ),
+        entry(
+            page = SettingsPage.Accounts,
+            titleRes = R.string.qq_source,
+            descriptionRes = R.string.qq_login,
+            id = "qq_login",
+            aliases = listOf("qq", "qqmusic", "qq音乐", "cookie", "login", "qr", "微信", "绿钻")
         ),
         entry(
             page = SettingsPage.Accounts,

@@ -29,6 +29,7 @@ package moe.ouom.neriplayer.core.player
 import moe.ouom.neriplayer.core.player.engine.BackgroundSound
 import moe.ouom.neriplayer.core.player.engine.BackgroundSoundConfig
 import moe.ouom.neriplayer.core.player.engine.BackgroundSoundMixState
+import moe.ouom.neriplayer.data.sync.webdav.MovPlayback
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -148,6 +149,7 @@ import moe.ouom.neriplayer.core.player.policy.command.shouldRunPlaybackServiceIn
 import moe.ouom.neriplayer.core.player.playback.applyListenTogetherPlaybackModeImpl
 import moe.ouom.neriplayer.core.player.playback.cancelPendingPauseRequestImpl
 import moe.ouom.neriplayer.core.player.playback.cancelVolumeFadeImpl
+import moe.ouom.neriplayer.core.player.playback.cyclePlaybackModeImpl
 import moe.ouom.neriplayer.core.player.playback.cycleRepeatModeImpl
 import moe.ouom.neriplayer.core.player.playback.handleTrackEndedIfNeededImpl
 import moe.ouom.neriplayer.core.player.playback.nextImpl
@@ -784,7 +786,8 @@ object PlayerManager {
     internal fun persistLongFormPlaybackProgress(
         song: SongItem?,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        periodic: Boolean = false
     ) {
         val songToPersist = song ?: return
         val effectiveDurationMs = maxOf(
@@ -798,7 +801,8 @@ object PlayerManager {
         ) ?: return
         AppContainer.playHistoryRepo.updateRememberedPlaybackPosition(
             song = songToPersist,
-            positionMs = rememberedPositionMs
+            positionMs = rememberedPositionMs,
+            periodic = periodic
         )
     }
 
@@ -1724,7 +1728,7 @@ object PlayerManager {
                 PlaybackAudioSource.NETEASE -> settingsRepo.setAudioQuality(normalizedKey)
                 PlaybackAudioSource.BILIBILI -> settingsRepo.setBiliAudioQuality(normalizedKey)
                 PlaybackAudioSource.YOUTUBE_MUSIC -> settingsRepo.setYouTubeAudioQuality(normalizedKey)
-                PlaybackAudioSource.LOCAL -> Unit
+                PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> Unit
             }
         }
     }
@@ -1909,6 +1913,7 @@ object PlayerManager {
         if (persist) {
             persistPlaybackSoundConfig(playbackSoundConfig)
         }
+        if (previousConfig.speed != playbackSoundConfig.speed) MovPlayback.speedChanged()
     }
 
     internal fun schedulePlaybackSoundConfigApply(
@@ -1974,7 +1979,7 @@ object PlayerManager {
             PlaybackAudioSource.NETEASE -> ::neteaseQualityRefreshJob
             PlaybackAudioSource.YOUTUBE_MUSIC -> ::youtubeQualityRefreshJob
             PlaybackAudioSource.BILIBILI -> ::biliQualityRefreshJob
-            PlaybackAudioSource.LOCAL -> return
+            PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> return
         }
         targetJob.get()?.cancel()
         targetJob.set(
@@ -2394,6 +2399,7 @@ object PlayerManager {
                     "bili-$biliSongId-${effectiveBiliQuality()}"
                 }
             }
+            song.channelId == "qq" -> "qq-${song.audioId ?: song.id}"
             else -> buildNeteasePlaybackCacheKey(
                 songId = song.id,
                 preferredQuality = effectiveNeteaseQuality(),
@@ -2660,6 +2666,8 @@ object PlayerManager {
 
     fun cycleRepeatMode(commandSource: PlaybackCommandSource = PlaybackCommandSource.LOCAL) =
         this.cycleRepeatModeImpl(commandSource)
+
+    fun cyclePlaybackMode() = this.cyclePlaybackModeImpl()
 
     fun release() = releaseImpl()
 

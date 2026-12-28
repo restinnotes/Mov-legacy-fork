@@ -353,6 +353,7 @@ internal class LocalPlaylistRoomStore(
                         append(artist.id)
                             append(artist.name)
                         }
+                    append(song.neteaseFee)
                     append(song.syncMembershipTokens?.size ?: 0)
                     song.syncMembershipTokens
                         .orEmpty()

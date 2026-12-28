@@ -1088,6 +1088,55 @@ class BiliClient(
         parseBiliDynamicPostFeed(data)
     }
 
+    internal suspend fun getClassicalRadarPage(
+        page: Int,
+        pattern: Regex,
+        exclusionPattern: Regex? = null,
+    ): List<UploaderVideo> =
+        withContext(Dispatchers.IO) {
+            val safePage = page.coerceAtLeast(1)
+            val freshType = if (safePage == 1) "3" else "4"
+            val fetchRow = ((safePage - 1) * 4 + 1).toString()
+            val response = getJsonWbi(
+                "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd",
+                mapOf(
+                    "ps" to "30",
+                    "y_num" to "5",
+                    "feed_version" to "V8",
+                    "fresh_type" to freshType,
+                    "fresh_idx" to safePage.toString(),
+                    "fresh_idx_1h" to safePage.toString(),
+                    "fetch_row" to fetchRow,
+                    "web_location" to "1430650",
+                ),
+            )
+            if (response.optInt("code", -1) == -101) throw BiliLoginRequired()
+            val items = response.requireSuccessfulData("home feed").getJSONArray("item")
+            parseRadarVideos(items, pattern, exclusionPattern = exclusionPattern, requireGotoAv = true)
+        }
+
+    internal suspend fun getClassicalRadarRelated(
+        bvid: String,
+        pattern: Regex,
+        exclusionPattern: Regex? = null,
+    ): List<UploaderVideo> =
+        withContext(Dispatchers.IO) {
+            val cleanBvid = bvid.trim()
+            if (!cleanBvid.startsWith("BV")) return@withContext emptyList()
+            val response = getJsonWbi(
+                "https://api.bilibili.com/x/web-interface/archive/related",
+                mapOf("bvid" to cleanBvid),
+            )
+            if (response.optInt("code", -1) == -101) throw BiliLoginRequired()
+            val code = response.optInt("code", -1)
+            if (code != 0) {
+                throw IOException("Bili related($cleanBvid) failed: code=$code, message=${response.optString("message")}")
+            }
+            val items = response.optJSONArray("data") ?: return@withContext emptyList()
+            parseRadarVideos(items, pattern, exclusionPattern = exclusionPattern, requireGotoAv = false)
+                .filter { it.bvid != cleanBvid }
+        }
+
     internal suspend fun getVideoPartition(bvid: String): BiliVideoPartition = withContext(Dispatchers.IO) {
         val cached = moe.ouom.neriplayer.core.classical.queue.sharedBiliVideoInfoCache.get(bvid)
         if (cached != null && (cached.tid > 0 || cached.tidV2 > 0 || cached.tname.isNotBlank() || cached.tnameV2.isNotBlank())) {

@@ -12,8 +12,12 @@ import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.data.sync.DEFAULT_SYNC_AUTO_ENABLED
 import moe.ouom.neriplayer.data.sync.webdav.MOV_CLOUD_SERVER_URL
 import moe.ouom.neriplayer.data.sync.webdav.MovCloudAuthClient
+import moe.ouom.neriplayer.data.sync.webdav.MovEnvelope
+import moe.ouom.neriplayer.data.sync.webdav.MovKeyException
+import moe.ouom.neriplayer.data.sync.webdav.canonicalSyncOrigin
 import moe.ouom.neriplayer.data.sync.webdav.WebDavApiClient
 import moe.ouom.neriplayer.data.sync.webdav.WebDavAuthException
+import moe.ouom.neriplayer.data.sync.webdav.SyncIssue
 import moe.ouom.neriplayer.data.sync.webdav.WebDavStorage
 import moe.ouom.neriplayer.data.sync.webdav.WebDavSyncInProgressException
 import moe.ouom.neriplayer.data.sync.webdav.WebDavSyncManager
@@ -27,14 +31,26 @@ class WebDavSyncViewModel : ViewModel() {
     private var storage: WebDavStorage? = null
     private var syncManager: WebDavSyncManager? = null
 
+    private var observingProgress = false
+
     fun initialize(context: Context) {
         val appContext = context.applicationContext
-        viewModelScope.launch(Dispatchers.IO) {
-            if (storage == null) {
-                storage = WebDavStorage(appContext)
-                syncManager = WebDavSyncManager.getInstance(appContext)
+        viewModelScope.launch {
+            if (observingProgress) {
+                loadConfiguration()
+                return@launch
             }
-            loadConfiguration()
+            observingProgress = true
+            val manager = withContext(Dispatchers.IO) {
+                storage = WebDavStorage(appContext)
+                WebDavSyncManager.getInstance(appContext)
+            }
+            syncManager = manager
+            manager.progress.collect { progress ->
+                loadConfiguration()
+                if (progress.running) clearMessages()
+                _uiState.value = _uiState.value.copy(isSyncing = progress.running)
+            }
         }
     }
 
@@ -42,10 +58,16 @@ class WebDavSyncViewModel : ViewModel() {
         val store = storage ?: return
         _uiState.value = _uiState.value.copy(
             isConfigured = store.isConfigured(),
+            handoff = store.isHandoffEnabled(),
+            hasRecovery = store.recoveryCode() != null,
+            locked = store.isLocked(),
+            requiresRecovery = store.requiredKeyId() != null && store.recoveryCode() == null,
             autoSyncEnabled = store.isAutoSyncEnabled(),
             serverUrl = store.getServerUrl().orEmpty(),
             basePath = store.getBasePath(),
             username = store.getUsername().orEmpty(),
+            syncIssue = store.lastIssue(),
+            issueTime = store.issueTime(),
             lastSyncTime = store.getLastSyncTime()
         )
     }
@@ -54,7 +76,10 @@ class WebDavSyncViewModel : ViewModel() {
         context: Context,
         isRegister: Boolean,
         username: String,
-        password: String
+        password: String,
+        handoff: Boolean,
+        autoSync: Boolean,
+        newRecovery: String?
     ) {
         val appContext = context.applicationContext
         val trimmedUser = username.trim()
@@ -82,20 +107,28 @@ class WebDavSyncViewModel : ViewModel() {
                     serverUrl = auth.serverUrl,
                     username = auth.account,
                     password = auth.token,
-                    basePath = auth.basePath
+                    basePath = auth.basePath,
+                    handoff = handoff,
+                    requiredId = auth.keyId,
+                    recovery = newRecovery.takeIf { isRegister && auth.keyId == null }
                 )
-                storage?.setAutoSyncEnabled(true)
-                WebDavSyncWorker.schedulePeriodicSync(appContext)
+                toggleAutoSync(appContext, autoSync)
+                loadConfiguration()
                 _uiState.value = _uiState.value.copy(
                     isConfigured = true,
                     isValidating = false,
-                    autoSyncEnabled = true,
+                    autoSyncEnabled = autoSync,
                     serverUrl = auth.serverUrl,
                     basePath = auth.basePath,
                     username = auth.account,
-                    successMessage = if (isRegister) "注册成功，正在同步云端数据…" else "登录成功，正在同步云端数据…"
+                    successMessage = when {
+                        !autoSync -> "已登录，曲库自动同步已关闭。"
+                        _uiState.value.requiresRecovery -> "已登录，关闭此窗口后请在「加密与恢复」输入恢复码。"
+                        isRegister -> "注册成功，正在同步云端数据…"
+                        else -> "登录成功，正在同步云端数据…"
+                    }
                 )
-                performSync(appContext)
+                if (autoSync && !_uiState.value.requiresRecovery) performSync(appContext)
             } else {
                 _uiState.value = _uiState.value.copy(
                     isValidating = false,
@@ -113,7 +146,7 @@ class WebDavSyncViewModel : ViewModel() {
         basePath: String
     ) {
         val appContext = context.applicationContext
-        val normalizedServerUrl = serverUrl.trim()
+        val normalizedServerUrl = canonicalSyncOrigin(serverUrl)
         val normalizedUsername = username.trim()
         val normalizedBasePath = basePath.trim()
         if (normalizedServerUrl.isBlank() || normalizedUsername.isBlank() || password.isBlank()) {
@@ -138,6 +171,7 @@ class WebDavSyncViewModel : ViewModel() {
                     password = password,
                     basePath = normalizedBasePath
                 )
+                loadConfiguration()
                 _uiState.value = _uiState.value.copy(
                     isConfigured = true,
                     isValidating = false,
@@ -161,11 +195,13 @@ class WebDavSyncViewModel : ViewModel() {
 
     fun performSync(context: Context) {
         val appContext = context.applicationContext
-        _uiState.value = _uiState.value.copy(isSyncing = true, errorMessage = null, syncResult = null)
+        val manager = syncManager ?: return
+        if (_uiState.value.isSyncing) return
+        _uiState.value = _uiState.value.copy(isSyncing = true, errorMessage = null, successMessage = null, syncResult = null)
 
         viewModelScope.launch {
-            val manager = syncManager ?: return@launch
             val result = manager.performSync()
+            loadConfiguration()
             if (result.isSuccess) {
                 val syncResult = result.getOrNull()!!
                 val lastSyncTime = storage?.getLastSyncTime() ?: _uiState.value.lastSyncTime
@@ -173,7 +209,7 @@ class WebDavSyncViewModel : ViewModel() {
                     isSyncing = false,
                     syncResult = syncResult,
                     lastSyncTime = lastSyncTime,
-                    successMessage = syncResult.message
+                    successMessage = syncResult.message.takeUnless { _uiState.value.syncIssue == SyncIssue.PENDING }
                 )
                 if (_uiState.value.autoSyncEnabled) {
                     WebDavSyncWorker.schedulePeriodicSync(appContext)
@@ -187,7 +223,9 @@ class WebDavSyncViewModel : ViewModel() {
                     )
                     return@launch
                 }
-                if (error is WebDavAuthException) {
+                if (error is MovKeyException) {
+                    _uiState.value = _uiState.value.copy(isSyncing = false, requiresRecovery = true, errorMessage = error.message)
+                } else if (error is WebDavAuthException) {
                     _uiState.value = _uiState.value.copy(
                         isSyncing = false,
                         errorMessage = appContext.getString(R.string.webdav_auth_failed)
@@ -203,6 +241,26 @@ class WebDavSyncViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun toggleHandoff(enabled: Boolean) {
+        storage?.setHandoffEnabled(enabled)
+        loadConfiguration()
+    }
+
+    fun recoveryCode() = storage?.recoveryCode()
+
+    fun setRecovery(context: Context, value: String): Boolean {
+        val store = storage ?: return false
+        if (!_uiState.value.isMovCloud || _uiState.value.isSyncing) return false
+        try {
+            store.setRecoveryCode(MovEnvelope.normalize(value))
+        } catch (_: MovKeyException) {
+            return false
+        }
+        loadConfiguration()
+        performSync(context)
+        return true
     }
 
     fun toggleAutoSync(context: Context, enabled: Boolean) {
@@ -221,7 +279,7 @@ class WebDavSyncViewModel : ViewModel() {
         val serverUrl = storage?.getServerUrl().orEmpty()
         val username = storage?.getUsername().orEmpty()
         val token = storage?.getPassword().orEmpty()
-        if (serverUrl.contains("sync.restinnotes.me")) {
+        if (serverUrl == MOV_CLOUD_SERVER_URL) {
             viewModelScope.launch(Dispatchers.IO) {
                 MovCloudAuthClient.logout(serverUrl, username, token)
             }
@@ -238,6 +296,10 @@ class WebDavSyncViewModel : ViewModel() {
 
 data class WebDavSyncUiState(
     val isConfigured: Boolean = false,
+    val handoff: Boolean = false,
+    val hasRecovery: Boolean = false,
+    val locked: Boolean = true,
+    val requiresRecovery: Boolean = false,
     val isValidating: Boolean = false,
     val isSyncing: Boolean = false,
     val autoSyncEnabled: Boolean = DEFAULT_SYNC_AUTO_ENABLED,
@@ -245,10 +307,12 @@ data class WebDavSyncUiState(
     val basePath: String = "",
     val username: String = "",
     val lastSyncTime: Long = 0L,
+    val syncIssue: SyncIssue? = null,
+    val issueTime: Long = 0L,
     val syncResult: SyncResult? = null,
     val successMessage: String? = null,
     val errorMessage: String? = null
 ) {
     val isMovCloud: Boolean
-        get() = isConfigured && serverUrl.contains("sync.restinnotes.me", ignoreCase = true)
+        get() = isConfigured && serverUrl == MOV_CLOUD_SERVER_URL
 }

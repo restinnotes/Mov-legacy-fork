@@ -9,7 +9,7 @@
     <string name="disclaimer_summary_data_title">数据默认留在设备</string>
     <string name="disclaimer_summary_data_body">设置、历史、下载记录和本地诊断默认保存在设备中，不用于广告或行为画像。</string>
     <string name="disclaimer_summary_sync_title">同步由你决定</string>
-    <string name="disclaimer_summary_sync_body">只有启用 GitHub、WebDAV 或自建服务后，选中的数据才会发送到对应服务。</string>
+    <string name="disclaimer_summary_sync_body">登录 Mov. 后会自动同步歌单、最近播放和收听统计。也可以自行配置 GitHub 或 WebDAV。</string>
     <string name="disclaimer_show_details">查看完整说明</string>
     <string name="disclaimer_hide_details">收起完整说明</string>
     <string name="disclaimer_section1_title">软件与内容范围</string>
@@ -143,7 +143,7 @@
     <string name="onboarding_learning_download_desc">下载任务、文件位置和本地导入都在相关设置中管理，权限只在需要时申请</string>
     <string name="onboarding_learning_backup_title">备份与恢复</string>
     <string name="onboarding_learning_backup_desc">GitHub 和 WebDAV 可以分别配置，自动同步开关互不影响</string>
-    <string name="onboarding_learning_listen_together_title">一起听</string>
+    <string name="onboarding_learning_listen_together_title">一起听（实验性）</string>
     <string name="onboarding_learning_listen_together_desc">在播放页或设置中创建房间，与朋友同步歌曲、进度和播放模式</string>
     <string name="onboarding_learning_queue_title">播放队列</string>
     <string name="onboarding_learning_queue_desc">在正在播放页打开队列可以查看、拖动调整顺序，并使用播放模式和定时停止</string>

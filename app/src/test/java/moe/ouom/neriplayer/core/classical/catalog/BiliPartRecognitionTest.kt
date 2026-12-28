@@ -159,7 +159,10 @@ class BiliPartRecognitionTest {
         }
 
         assertEquals(ContentKind.LECTURE, engine.recognize(PlayableSource("l:1", "l:1", "", "西贝柳斯第五交响曲聆听指南")).kind)
-        assertEquals(ContentKind.LECTURE, engine.recognize(PlayableSource("l:2", "l:2", "", "【版本挑选】巴赫全集 Vol.5——室内乐作品(BWV1014-1040)")).kind)
+        val volume = engine.recognize(PlayableSource("l:2", "l:2", "", "【版本挑选】巴赫全集 Vol.5——室内乐作品(BWV1014-1040)"))
+        assertEquals(ContentKind.PERFORMANCE, volume.kind)
+        assertEquals("local:bach", volume.composer?.id)
+        assertEquals(ContentKind.LECTURE, engine.recognize(PlayableSource("l:3", "l:3", "", "【版本挑选】巴赫室内乐唱片推荐")).kind)
     }
 
     @Test fun mahlersConcertmasterDoesNotMisattributeBeethovenOp131ToMahler() {

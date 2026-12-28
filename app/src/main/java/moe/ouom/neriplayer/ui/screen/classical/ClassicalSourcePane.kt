@@ -24,15 +24,11 @@ internal fun ClassicalSourcePane(
     onReturnToPlayer: () -> Unit,
     isActivePage: Boolean = true,
     embedded: Boolean = true,
-    loadChapters: suspend (SongItem) -> BiliPartChapters = ::loadPlayingChapters
+    loadChapters: suspend (SongItem) -> BiliPartChapters = ::loadPlayingChapters,
+    chapters: BiliPartChapters? = rememberPlayingChapters(song, isActivePage, offlineMode, loadChapters)
 ) {
     val source = remember(song) { song?.movRecordingSource() }
     val sourcePartKey = remember(song) { song?.stableKey() }
-    val chapters = rememberPlayingChapters(
-        song = song?.takeIf { source == MovRecordingSource.BILIBILI && !offlineMode },
-        active = isActivePage,
-        load = loadChapters
-    )
     ClassicalCommentsScreen(
         viewModel = viewModel,
         expectedBvid = song?.biliBvidOrNull(),

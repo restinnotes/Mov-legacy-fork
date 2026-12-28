@@ -101,6 +101,7 @@ private fun classicalModeLabel(mode: ClassicalDefaultSearchMode): String = strin
     when (mode) {
         ClassicalDefaultSearchMode.AGGREGATE -> R.string.explore_classical_aggregate
         ClassicalDefaultSearchMode.BILIBILI -> R.string.mov_bili
+        ClassicalDefaultSearchMode.QQ -> R.string.qq_source
         ClassicalDefaultSearchMode.NETEASE -> R.string.platform_netease_short
         ClassicalDefaultSearchMode.YOUTUBE -> R.string.explore_tab_youtube
     }
@@ -111,6 +112,7 @@ internal fun classicalAggregateSourceLabel(source: ClassicalAggregateSource): St
     when (source) {
         ClassicalAggregateSource.BILIBILI -> R.string.mov_bili
         ClassicalAggregateSource.YOUTUBE -> R.string.explore_tab_youtube
+        ClassicalAggregateSource.QQ -> R.string.qq_source
         ClassicalAggregateSource.NETEASE -> R.string.platform_netease_short
     }
 )
@@ -508,6 +510,9 @@ private fun ClassicalSearchSourceIcon(mode: ClassicalDefaultSearchMode, label: S
             label,
             Modifier.size(28.dp),
             tint = Color.Unspecified
+        )
+        ClassicalDefaultSearchMode.QQ -> Icon(
+            painterResource(R.drawable.ic_qq_music), label, Modifier.size(24.dp), tint = Color.Unspecified
         )
         ClassicalDefaultSearchMode.NETEASE -> Icon(
             painterResource(R.drawable.ic_netease_cloud_music),

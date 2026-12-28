@@ -3,10 +3,14 @@ package moe.ouom.neriplayer.ui.viewmodel.tab
 import moe.ouom.neriplayer.core.api.netease.neteaseApiFailureOrNull
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
+import moe.ouom.neriplayer.data.platform.netease.parseNeteasePrivilegeFeeMap
+import moe.ouom.neriplayer.data.platform.netease.parseNeteaseSongFee
 import moe.ouom.neriplayer.ui.viewmodel.artist.parseNeteaseArtistSummaries
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneOffset
 
 data class NeteasePodcastSummary(
     val id: Long,
@@ -42,18 +46,23 @@ internal fun parseNeteaseSearchSongs(raw: String): List<SongItem> {
     val root = JSONObject(raw)
     if (root.optInt("code", -1) != 200) return emptyList()
 
-    val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
-    return parseNeteaseSongArray(songs)
+    val result = root.optJSONObject("result") ?: return emptyList()
+    val songs = result.optJSONArray("songs") ?: return emptyList()
+    val privilegeFees = parseNeteasePrivilegeFeeMap(result) + parseNeteasePrivilegeFeeMap(root)
+    return parseNeteaseSongArray(songs, privilegeFees)
 }
 
 internal fun parseNeteaseSongDetail(raw: String): SongItem? {
     val root = JSONObject(raw)
     if (root.optInt("code", -1) != 200) return null
     val songs = root.optJSONArray("songs") ?: return null
-    return parseNeteaseSongArray(songs).firstOrNull()
+    return parseNeteaseSongArray(songs, parseNeteasePrivilegeFeeMap(root)).firstOrNull()
 }
 
-private fun parseNeteaseSongArray(songs: org.json.JSONArray): List<SongItem> {
+private fun parseNeteaseSongArray(
+    songs: org.json.JSONArray,
+    privilegeFees: Map<Long, Int> = emptyMap()
+): List<SongItem> {
     return buildList(songs.length()) {
         for (index in 0 until songs.length()) {
             val song = songs.optJSONObject(index) ?: continue
@@ -78,7 +87,8 @@ private fun parseNeteaseSongArray(songs: org.json.JSONArray): List<SongItem> {
                         ?.takeIf { it.isNotBlank() },
                     channelId = "netease",
                     audioId = songId.toString(),
-                    neteaseArtists = artistItems
+                    neteaseArtists = artistItems,
+                    neteaseFee = parseNeteaseSongFee(song, privilegeFees[songId])
                 )
             )
         }
@@ -97,6 +107,7 @@ internal fun parseNeteaseSearchResults(
     } ?: throw NeteaseUnexpectedSearchResponse()
     val keys = when (type) {
         NeteaseExploreSearchType.SONG -> listOf("songs")
+        NeteaseExploreSearchType.ALBUM -> listOf("albums")
         NeteaseExploreSearchType.PLAYLIST -> listOf("playlists")
         NeteaseExploreSearchType.ARTIST -> listOf("artists")
         NeteaseExploreSearchType.PODCAST -> listOf("djRadios")
@@ -104,6 +115,7 @@ internal fun parseNeteaseSearchResults(
     }
     val countKeys = when (type) {
         NeteaseExploreSearchType.SONG -> listOf("songCount")
+        NeteaseExploreSearchType.ALBUM -> listOf("albumCount")
         NeteaseExploreSearchType.PLAYLIST -> listOf("playlistCount")
         NeteaseExploreSearchType.ARTIST -> listOf("artistCount")
         NeteaseExploreSearchType.PODCAST -> listOf("djRadiosCount", "djRadioCount")
@@ -114,8 +126,10 @@ internal fun parseNeteaseSearchResults(
         if (total == 0 && keys.all(result::isNull)) return ParsedNeteaseSearchResult(emptyList(), 0, 0)
         throw NeteaseUnexpectedSearchResponse()
     }
+    val privilegeFees = parseNeteasePrivilegeFeeMap(result) + parseNeteasePrivilegeFeeMap(envelope)
     val items = when (type) {
-        NeteaseExploreSearchType.SONG -> parseNeteaseSongArray(rows).map { ExploreSearchResult.Song(it) }
+        NeteaseExploreSearchType.SONG -> parseNeteaseSongArray(rows, privilegeFees).map { ExploreSearchResult.Song(it) }
+        NeteaseExploreSearchType.ALBUM -> parseNeteaseSearchAlbums(rows)
         NeteaseExploreSearchType.PLAYLIST -> parseNeteaseSearchPlaylists(rows).map { ExploreSearchResult.Playlist(it) }
         NeteaseExploreSearchType.ARTIST -> parseNeteaseSearchArtists(rows).map { ExploreSearchResult.Artist(it) }
         NeteaseExploreSearchType.PODCAST -> parseNeteaseSearchPodcasts(rows).map { ExploreSearchResult.NeteasePodcast(it) }
@@ -145,6 +159,31 @@ internal fun parseNeteaseDjRadioPrograms(raw: String): List<NeteaseEpisodeSummar
     val episodes = parseNeteaseEpisodeRows(rows, unwrap = false)
     if (rows.length() > 0 && episodes.isEmpty()) throw NeteaseUnexpectedSearchResponse()
     return episodes.distinctBy { it.id }
+}
+
+private fun parseNeteaseSearchAlbums(rows: JSONArray): List<ExploreSearchResult.Album> = buildList {
+    for (index in 0 until rows.length()) {
+        val row = rows.optJSONObject(index) ?: continue
+        val id = row.optLong("id")
+        val name = (row.opt("name") as? String)?.trim().orEmpty()
+        if (id <= 0 || name.isBlank()) continue
+        val artists = row.optJSONArray("artists")
+        val credits = (0 until (artists?.length() ?: 0)).mapNotNull {
+            (artists?.optJSONObject(it)?.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty)
+        }.distinct().joinToString(" / ").ifBlank {
+            (row.optJSONObject("artist")?.opt("name") as? String)?.trim().orEmpty()
+        }
+        val year = row.optLong("publishTime").takeIf { it != 0L }?.let {
+            Instant.ofEpochMilli(it).atOffset(ZoneOffset.ofHours(8)).year
+        }
+        val album = AlbumSummary(
+            id = id,
+            name = name,
+            picUrl = toHttps(row.opt("picUrl") as? String),
+            size = row.optInt("size", row.optInt("trackCount")).coerceAtLeast(0)
+        )
+        add(ExploreSearchResult.Album(album, credits, year))
+    }
 }
 
 private fun parseNeteaseSearchPlaylists(playlists: JSONArray): List<PlaylistSummary> {

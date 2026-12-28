@@ -109,6 +109,23 @@ class NeteaseAlbumNavigationTest {
         assertNull(resolveNeteaseSongDetailId(song))
     }
 
+    @Test
+    fun `unprefixed netease track without channel id still resolves via album id or cover`() {
+        val songWithCover = neteaseSong(albumId = 0L).copy(
+            channelId = null,
+            album = "Chopin: Nocturnes",
+            coverUrl = "https://p1.music.126.net/demo.jpg"
+        )
+        assertEquals(7L, resolveNeteaseSongDetailId(songWithCover))
+
+        val songWithAlbumId = neteaseSong(albumId = 55L).copy(
+            channelId = null,
+            album = "Chopin: Nocturnes",
+            coverUrl = null
+        )
+        assertEquals(55L, buildKnownNeteaseAlbumSummary(songWithAlbumId)?.id)
+    }
+
     private fun neteaseSong(albumId: Long): SongItem {
         return SongItem(
             id = 7L,

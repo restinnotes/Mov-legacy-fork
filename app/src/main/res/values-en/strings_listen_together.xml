@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Listen Together -->
-    <string name="listen_together_title">Listen Together</string>
+    <string name="listen_together_title">Listen Together (Experimental)</string>
     <string name="listen_together_worker_base_url">Worker Base URL</string>
     <string name="listen_together_nickname">Current Nickname</string>
     <string name="listen_together_user_uuid">Identity UUID</string>
@@ -51,7 +51,7 @@
     <string name="listen_together_join_invite_message_with_inviter">Do you want to join %1$s\'s room %2$s?</string>
     <string name="listen_together_notice_member_joined">%1$s joined the room.</string>
     <string name="listen_together_notice_member_left">%1$s left the room.</string>
-    <string name="listen_together_settings_title">Room Settings</string>
+    <string name="listen_together_settings_title">Room Settings (Experimental)</string>
     <string name="listen_together_setting_member_control_title">Member Control</string>
     <string name="listen_together_setting_member_control_desc">Allow listeners to change tracks and seek.</string>
     <string name="listen_together_setting_auto_pause_title">Auto Pause</string>
@@ -114,7 +114,8 @@
     <string name="listen_together_status_syncing">Syncing Listen Together state</string>
     <string name="listen_together_status_active">Listen Together active</string>
     <string name="listen_together_action_unavailable">This action is temporarily unavailable. Please try again.</string>
-    <string name="settings_listen_together_expand">Configure the server address and unique identity</string>
+    <string name="settings_listen_together_title">Listen Together</string>
+    <string name="settings_listen_together_expand">Experimental</string>
     <string name="settings_listen_together_join_room_desc">Paste or enter an invite to join a room.</string>
     <string name="settings_listen_together_join_room_disabled">Leave the current room before joining another one.</string>
     <string name="settings_listen_together_join_invite_input_label">Invite</string>

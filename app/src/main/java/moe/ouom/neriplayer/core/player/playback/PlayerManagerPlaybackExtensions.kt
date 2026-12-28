@@ -2,6 +2,7 @@
 
 package moe.ouom.neriplayer.core.player.playback
 
+import moe.ouom.neriplayer.data.sync.webdav.MovPlayback
 import android.os.SystemClock
 import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
@@ -547,6 +548,7 @@ private fun PlayerManager.resolveListenTogetherNextIndex(allowWrap: Boolean): In
 }
 
 internal fun PlayerManager.handleTrackEnded() {
+    MovPlayback.finish(ended = true)
     clearPendingSeekPosition()
     val finishedSong = _currentSongFlow.value
     val finishedDurationMs = maxOf(
@@ -653,7 +655,8 @@ internal fun PlayerManager.playPlaylistImpl(
     startIndex: Int,
     commandSource: PlaybackCommandSource = PlaybackCommandSource.LOCAL,
     bypassLoudVolumeWarning: Boolean = false,
-    localPlaylistId: Long? = null
+    localPlaylistId: Long? = null,
+    handoffPositionMs: Long? = null
 ) {
     ensureInitialized()
     check(initialized) { "Call PlayerManager.initialize(application) first." }
@@ -676,7 +679,8 @@ internal fun PlayerManager.playPlaylistImpl(
                     startIndex = startIndex,
                     commandSource = commandSource,
                     bypassLoudVolumeWarning = true,
-                    localPlaylistId = localPlaylistId
+                    localPlaylistId = localPlaylistId,
+                    handoffPositionMs = handoffPositionMs
                 )
             }
         )
@@ -706,7 +710,10 @@ internal fun PlayerManager.playPlaylistImpl(
         clearShuffleRestoreQueueSnapshot()
     }
 
-    playAtIndex(currentIndex, commandSource = commandSource)
+    playAtIndex(
+        currentIndex, resumePositionMs = handoffPositionMs ?: 0L, commandSource = commandSource,
+        allowRememberedLongFormPosition = handoffPositionMs == null && commandSource == PlaybackCommandSource.LOCAL
+    )
     emitPlaybackCommand(
         type = "PLAY_PLAYLIST",
         source = commandSource,
@@ -1819,6 +1826,7 @@ internal fun PlayerManager.seekToImpl(
         playbackStatsTracker.onManualSeek(resolvedPositionMs)
     }
     _playbackPositionMs.value = resolvedPositionMs
+    MovPlayback.seek()
     persistLongFormPlaybackProgress(
         song = currentSong,
         positionMs = resolvedPositionMs,
@@ -1988,25 +1996,47 @@ internal fun PlayerManager.previousImpl(
     }
 }
 
+internal fun PlayerManager.cyclePlaybackModeImpl() {
+    ensureInitialized()
+    if (!initialized || shouldBlockLocalRoomControl(PlaybackCommandSource.LOCAL)) return
+    val next = PlaybackOrderMode.from(repeatModeSetting, player.shuffleModeEnabled).next()
+    applyPlaybackMode(next.repeatMode, next.shuffleEnabled, PlaybackCommandSource.LOCAL)
+}
+
 internal fun PlayerManager.cycleRepeatModeImpl(
     commandSource: PlaybackCommandSource = PlaybackCommandSource.LOCAL
 ) {
     ensureInitialized()
     if (!initialized) return
     if (shouldBlockLocalRoomControl(commandSource)) return
-    val previousMode = repeatModeSetting
     val newMode = when (repeatModeSetting) {
         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
         Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
         Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
         else -> Player.REPEAT_MODE_OFF
     }
-    repeatModeSetting = newMode
-    syncExoRepeatMode()
-    _repeatModeFlow.value = newMode
+    applyPlaybackMode(newMode, player.shuffleModeEnabled, commandSource)
+}
+
+private fun PlayerManager.applyPlaybackMode(
+    newMode: Int,
+    shuffleEnabled: Boolean,
+    commandSource: PlaybackCommandSource
+) {
+    val previousMode = repeatModeSetting
+    if (previousMode != newMode) {
+        repeatModeSetting = newMode
+        syncExoRepeatMode()
+        _repeatModeFlow.value = newMode
+    }
+    // 随机切换会连同队列一起发送最终状态，避免向一起听发送中间模式。
+    if (player.shuffleModeEnabled != shuffleEnabled) {
+        applyShuffleChange(shuffleEnabled, commandSource)
+        return
+    }
     NPLogger.d(
         "NERI-PlayerManager",
-        "cycleRepeatMode: previousMode=$previousMode, newMode=$newMode, exoRepeatMode=${player.repeatMode}"
+        "applyPlaybackMode: previousMode=$previousMode, newMode=$newMode, exoRepeatMode=${player.repeatMode}"
     )
     scheduleStatePersist()
     emitPlaybackCommand(
@@ -2035,6 +2065,10 @@ internal fun PlayerManager.setShuffleImpl(
         }
         return
     }
+    applyShuffleChange(enabled, commandSource)
+}
+
+private fun PlayerManager.applyShuffleChange(enabled: Boolean, commandSource: PlaybackCommandSource) {
     NPLogger.d(
         "NERI-PlayerManager",
         "setShuffle: enabled=$enabled, currentIndex=$currentIndex, queueSize=${currentPlaylist.size}"
@@ -2121,10 +2155,10 @@ internal fun PlayerManager.startProgressUpdates() {
         while (isActive) {
             val activeSong = _currentSongFlow.value
             val listenTogetherActive = isListenTogetherActive()
-            val hasCustomSkipIntervals =
-                activeSong != null &&
-                    !listenTogetherActive &&
-                    BiliVideoSkipPlaybackController.hasConfiguredSkipIntervals(activeSong)
+            val customIntervals = if (activeSong != null && !listenTogetherActive) {
+                BiliVideoSkipPlaybackController.intervalsFor(activeSong)
+            } else emptyList()
+            val hasCustomSkipIntervals = customIntervals.isNotEmpty()
             val hasSponsorBlockChecks =
                 activeSong != null &&
                     !listenTogetherActive &&
@@ -2181,6 +2215,7 @@ internal fun PlayerManager.startProgressUpdates() {
             val currentSong = _currentSongFlow.value
             if (currentSong != null && !isListenTogetherActive()) {
                 val userSkipPositionMs = BiliVideoSkipPlaybackController.nextSkipPosition(
+                    intervals = if (currentSong === activeSong) customIntervals else BiliVideoSkipPlaybackController.intervalsFor(currentSong),
                     song = currentSong,
                     currentPositionMs = positionMs,
                     durationMs = durationMs
@@ -2321,7 +2356,8 @@ private fun PlayerManager.maybePersistLongFormPlaybackProgress(positionMs: Long)
     persistLongFormPlaybackProgress(
         song = song,
         positionMs = positionMs,
-        durationMs = durationMs
+        durationMs = durationMs,
+        periodic = true
     )
 }
 

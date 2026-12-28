@@ -41,15 +41,26 @@ class SettingsPageTest {
     }
 
     @Test
-    fun `classical hides only the dead lyrics settings page`() {
+    fun `classical groups all active settings under nine stable home entries`() {
         ClassicalLowPower.overrideForTests(true)
         try {
-            val pages = resolveSettingsHomePageGroups().flatten()
-            assertTrue(pages.none { it == SettingsPage.Lyrics })
-            // Motion / traffic / everything else stays: user needs those switches.
-            assertTrue(pages.contains(SettingsPage.Motion))
-            assertTrue(pages.contains(SettingsPage.TrafficManagement))
-            assertTrue(pages.contains(SettingsPage.Playback))
+            val groups = resolveSettingsHomePageGroups()
+            assertEquals(listOf(
+                listOf(SettingsPage.Accounts),
+                listOf(SettingsPage.Playback, SettingsPage.Theme),
+                listOf(SettingsPage.Downloads, SettingsPage.Backup, SettingsPage.ListenTogether),
+                listOf(SettingsPage.General, SettingsPage.Network, SettingsPage.About)
+            ), groups)
+            val pages = groups.flatten().flatMap { page ->
+                val entry = requireNotNull(page.movHomeEntry())
+                assertEquals(page, entry.pages.first())
+                entry.pages
+            }
+            assertEquals(pages.distinct(), pages)
+            assertEquals(SettingsHomePageGroups.flatten().toSet() - SettingsPage.Lyrics, pages.toSet())
+            assertEquals(SettingsPage.Network, SettingsPage.Motion.movHomeEntry()?.first)
+            assertEquals(SettingsPage.Downloads, SettingsPage.Storage.movHomeEntry()?.first)
+            assertEquals(SettingsPage.Playback, SettingsPage.AudioQuality.movHomeEntry()?.first)
         } finally {
             ClassicalLowPower.overrideForTests(null)
         }
@@ -562,6 +573,21 @@ class SettingsPageTest {
     }
 
     @Test
+    fun classicalSettingsSearchFindsNewCategoriesAndOriginalTabs() {
+        ClassicalLowPower.overrideForTests(true)
+        try {
+            val entries = buildSettingsSearchEntries(settingsStringContext())
+            val category = searchSettingsEntries(entries, "播放与音质").first()
+            assertEquals("page:Playback", category.id)
+            assertEquals("播放与音质", category.title)
+            assertEquals(category, searchSettingsEntries(entries, "播放设置").first())
+            assertEquals("page:AudioQuality", searchSettingsEntries(entries, "音质设置").first().id)
+        } finally {
+            ClassicalLowPower.overrideForTests(null)
+        }
+    }
+
+    @Test
     fun classicalFiltersLyricsAndDeadSettingsFromSearch() {
         ClassicalLowPower.overrideForTests(true)
         try {
@@ -845,6 +871,9 @@ class SettingsPageTest {
 
     private companion object {
         val TestSettingsStrings = mapOf(
+            R.string.mov_home_playback to "播放与音质",
+            SettingsPage.Playback.titleRes to "播放设置",
+            SettingsPage.AudioQuality.titleRes to "音质设置",
             R.string.playlist_export to "导出歌单",
             R.string.playlist_import to "导入歌单",
             R.string.playlist_export_desc to "将歌单导出为备份文件",

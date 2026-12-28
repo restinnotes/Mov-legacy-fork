@@ -14,14 +14,18 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
     private data class Ordinal(val range: IntRange, val name: String, val genre: String, val number: Int)
     private data class Mark(val range: IntRange, val tag: String, val number: String)
 
+    data class Resolution(val works: List<Work>, val composerHint: String?)
+
     fun resolve(
         texts: List<String>,
         named: List<CatalogSpan>,
         composers: List<CatalogSpan>,
         includeParentWorks: Boolean,
         candidates: MutableSet<String>,
-    ): List<Work> {
+    ): Resolution {
         val out = linkedMapOf<String, Work>()
+        // Multiple dictionary entries can establish authorship without identifying one work.
+        val composerHints = mutableSetOf<String>()
         fun ids(hit: CatalogSpan) = hit.refs.filter { it.kind == "composer" }.map { it.id }.distinct()
         val global = composers.flatMap(::ids).distinct()
         fun broadScope(field: Int, p: Int): String? {
@@ -114,6 +118,7 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
                     }
                     // A sole cached/seeded member is still a member, not the whole opus.
                     if (refs.size <= 1) return all.filter { subOf(it) == null }
+                    if (field == 0 && prefixOwner == cid && all.size > 1) composerHints += cid
                     candidates += tag + "." + number
                     return emptyList()
                 }
@@ -192,7 +197,19 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
 
             // Exact named work, including single titles, but never transfer a work merely because
             // it is on another track in the parent collection.
+            // In an aria heading, use the named source, not fragments of the lyrics.
+            val excerpt = excerptSource.find(text)
+            val sourceKey = excerpt?.let { CatalogKeys.normalize(it.groupValues[1]) }
+            if (excerpt != null && sourceKey != null && global.isEmpty() && out.isEmpty()) {
+                val key = stageTitles[sourceKey] ?: sourceKey
+                val stage = lookup(key).mapNotNull(::canonical).filter {
+                    it.genre.equals("stage", true) || it.genre.equals("opera", true)
+                }
+                if (stage.size == 1) record(stage.single(), excerpt.range)
+                else stage.forEach { composerHints += it.composerId }
+            }
             for (h in named.filter { it.field == field }) {
+                if (excerpt != null && (h.start < excerpt.range.first || h.key != sourceKey)) continue
                 if (contradictions.any { sameClause(text, it, h.start until h.end) }) continue
                 val scope = broadScope(field, h.start) ?: out.values.map { it.composerId }.distinct().singleOrNull()
                     ?.takeIf { global.isEmpty() }
@@ -201,8 +218,12 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
                         h.refs.none { it.kind == "composer" || it.kind == "performer" } &&
                         !genericNumberedAlias.matches(h.key) && !isGenericForm(h.key)) {
                         val unique = h.refs.filter { it.kind == "work" }.mapNotNull(::canonical).distinctBy { it.id }
+                        if (excerpt != null && unique.singleOrNull()?.genre.equals("vocal", ignoreCase = true)) continue
                         if (unique.size == 1 && !unique.single().id.startsWith("title:")) {
                             record(unique.single(), h.start until h.end)
+                        }
+                        if (field == 0 && unique.size > 1 && unique.size == h.refs.size && h.key.length >= 10) {
+                            composerHints += unique.map { it.composerId }
                         }
                     }
                     continue
@@ -244,18 +265,22 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
                 }
             }
         }
-        return out.values.toList()
+        return Resolution(out.values.toList(), composerHints.singleOrNull())
     }
 
     companion object {
         private val genericGenres = setOf("钢琴协奏曲", "钢琴奏鸣曲", "交响曲", "奏鸣曲", "协奏曲",
             "symphony", "concerto", "sonata", "pianoconcerto", "pianosonata")
+        private val stageTitles = mapOf(
+            "lohengrin" to "lohengrinwwv75", "tannhauser" to "tannhauserwwv70", "oberon" to "oberonj306",
+        )
+        private val excerptSource = Regex("""[(（]\s*from\s+([^()（）\n]+)[)）]""", RegexOption.IGNORE_CASE)
         private val ambiguousSoloWorkAliases = setOf(
             "requiem", "安魂曲", "chaconne", "恰空", "恰空舞曲", "热情", "悲怆", "小星星",
             "ballade", "叙事曲", "nocturne", "夜曲", "intermezzo", "间奏曲", "scherzo", "诙谐曲",
             "impromptu", "即兴曲", "overture", "序曲", "fantasia", "幻想曲", "prelude", "前奏曲",
             "partita", "帕蒂塔", "suite", "组曲", "mass", "弥撒", "cantata", "康塔塔",
-            "carnaval", "狂欢节", "彩叶", "siegfried", "齐格弗里德", "parsifal", "帕西法尔",
+            "movement", "lied", "standchen", "arioso", "hoffnung", "fantaisie", "fantasy", "dances", "hungarian", "chanson", "concert", "legend", "carnaval", "狂欢节", "彩叶", "siegfried", "齐格弗里德", "parsifal", "帕西法尔",
         )
         private val genericNumberedAlias = Regex(
             "^(?:symphony|concerto|pianoconcerto|violinconcerto|celloconcerto|keyboardconcerto|harpsichordconcerto|sonata|pianosonata|violinsonata|cellosonata|stringquartet|partita|suite|cellosuite|englishsuite|frenchsuite|brandenburgconcerto|nocturne|ballade|第[0-9一二三四五六七八九十百]+).*"
@@ -345,7 +370,7 @@ internal class TitleWorkResolver(private val dict: Dictionary) {
             else -> tag.uppercase()
         }
         // Only unambiguous inventoried catalogues; a bare K number covers Mozart AND Scarlatti.
-        private fun owner(tag: String) = when {
+        internal fun owner(tag: String) = when {
             tag == "bwv" -> "local:bach"
             tag.startsWith("hob") -> "local:haydn"
             tag == "wab" -> "local:bruckner"

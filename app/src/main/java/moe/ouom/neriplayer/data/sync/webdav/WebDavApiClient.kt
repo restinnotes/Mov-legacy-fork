@@ -37,7 +37,8 @@ class WebDavApiClient(
     password: String
 ) {
     private val appContext = context.applicationContext
-    private val client: OkHttpClient = AppContainer.sharedOkHttpClient
+    private fun client(remoteUrl: String): OkHttpClient =
+        if (remoteUrl.startsWith("$MOV_CLOUD_SERVER_URL/")) MovCloudAuthClient.client else AppContainer.sharedOkHttpClient
     private val authorizationHeader = Credentials.basic(username, password)
 
     companion object {
@@ -50,7 +51,7 @@ class WebDavApiClient(
         }
 
         fun buildRemoteFileUrl(serverUrl: String, basePath: String): String {
-            val normalizedServerUrl = serverUrl.trim().trimEnd('/')
+            val normalizedServerUrl = canonicalSyncOrigin(serverUrl)
             val normalizedBasePath = basePath.trim().trim('/')
             val urlBuilder = normalizedServerUrl.toHttpUrl().newBuilder()
             if (normalizedBasePath.isNotBlank()) {
@@ -94,7 +95,7 @@ class WebDavApiClient(
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            client(remoteUrl).newCall(request).execute().use { response ->
                 when {
                     response.isSuccessful || response.code == 404 -> Unit
                     response.code == 401 || response.code == 403 -> {
@@ -126,7 +127,7 @@ class WebDavApiClient(
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            client(remoteUrl).newCall(request).execute().use { response ->
                 when {
                     response.isSuccessful -> {
                         val body = response.body.bytes()
@@ -203,7 +204,7 @@ class WebDavApiClient(
                 .put(content.toRequestBody(mediaType.toMediaType()))
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            client(remoteUrl).newCall(request).execute().use { response ->
                 when {
                     response.isSuccessful -> WriteResult(
                         fingerprint = calculateFingerprint(content),

@@ -3,7 +3,9 @@ package moe.ouom.neriplayer.ui.screen.classical
 import moe.ouom.neriplayer.ui.component.classical.rememberClassicalDisplay
 import moe.ouom.neriplayer.ui.component.classical.MovSourceMark
 import moe.ouom.neriplayer.core.classical.MovRecordingSource
-import moe.ouom.neriplayer.core.classical.formatClassicalDuration
+import moe.ouom.neriplayer.core.api.bili.BiliPartChapters
+import moe.ouom.neriplayer.core.api.bili.biliPlaybackCidOrNull
+import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.core.classical.movRecordingSource
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayNormalizer
 import moe.ouom.neriplayer.core.di.AppContainer
@@ -31,7 +33,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -42,29 +43,25 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Timer
-import androidx.media3.common.Player
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,11 +72,14 @@ import coil.compose.AsyncImage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.core.player.playback.PlaybackOrderMode
 import moe.ouom.neriplayer.ui.component.playback.PlaybackControlIndicator
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.displayArtist
 import moe.ouom.neriplayer.data.model.displayName
-import moe.ouom.neriplayer.util.format.formatDuration
+import moe.ouom.neriplayer.ui.component.classical.rememberSingleBiliTitle
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 
 /**
  * Classical 中央播放页，作品信息和队列由相邻页面承载。
@@ -89,12 +89,12 @@ import moe.ouom.neriplayer.util.format.formatDuration
  * - 封面：居中大圆角矩形封面 (RoundedCornerShape 28dp)，无任何角标
  * - 标题栏：左侧标题与来源署名，B 站仅由明确的 UP 主入口跳转，右侧爱心收藏
  * - 进度条：简洁 Slider + 左右两端时间 ("00:04" / "01:45:52")，无杂乱码率文本
- * - 主控区：随机、上一首、实心播放或暂停、下一首、循环
- * - 辅助区只显示分 P、加入歌单、定时、分享图标
+ * - 主控区：播放模式、上一首、播放或暂停、下一首、定时
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BBPlayerPlaybackPortraitContent(
+internal fun BBPlayerPlaybackPortraitContent(
+    playerVisible: Boolean,
     currentSong: SongItem?,
     coverUrl: String?,
     isPlaying: Boolean,
@@ -104,6 +104,9 @@ fun BBPlayerPlaybackPortraitContent(
     onToggleFavorite: () -> Unit,
     onChooseCollection: () -> Unit,
     playbackDurationMs: Long,
+    chapters: BiliPartChapters?,
+    seekEnabled: Boolean,
+    onChapterSelected: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -112,11 +115,8 @@ fun BBPlayerPlaybackPortraitContent(
     onNavigateUp: () -> Unit,
     onOpenArtist: () -> Unit,
     biliUploaderByline: (@Composable (TextStyle) -> Unit)?,
-    shuffleEnabled: Boolean,
-    onToggleShuffle: () -> Unit,
-    repeatMode: Int,
-    onCycleRepeatMode: () -> Unit,
-    onShare: () -> Unit,
+    playbackMode: PlaybackOrderMode,
+    onCyclePlaybackMode: () -> Unit,
     onOpenParts: (() -> Unit)?,
     sleepTimerActive: Boolean,
     onOpenSleepTimer: () -> Unit,
@@ -126,19 +126,24 @@ fun BBPlayerPlaybackPortraitContent(
 ) {
     val configuration = LocalConfiguration.current
     val screenWidthDp = configuration.screenWidthDp.dp
-    val coverSize = minOf((screenWidthDp - 64.dp).value, configuration.screenHeightDp * 0.35f)
+    val coverSize = minOf((screenWidthDp - 64.dp).value, configuration.screenHeightDp * 0.40f)
         .coerceIn(160f, 320f).dp
+    val guide = rememberPlayerGestureGuide(
+        active = playerVisible && pagerCurrentPage == 1 && currentSong != null
+    )
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars))
+            .dismissGuideOnTouch(guide)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
+        val displayTitle = currentSong?.let { rememberSingleBiliTitle(it) ?: it.displayName() }
         // 1. 顶栏：返回和更多。Pager 在中间空位绘制指示器。
         Row(
             modifier = Modifier
@@ -185,7 +190,7 @@ fun BBPlayerPlaybackPortraitContent(
             if (!coverUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = coverUrl,
-                    contentDescription = currentSong?.displayName().orEmpty(),
+                    contentDescription = displayTitle.orEmpty(),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -197,20 +202,21 @@ fun BBPlayerPlaybackPortraitContent(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            PlayerSwipeHints(guide.visible, Modifier.matchParentSize())
         }
 
         Spacer(Modifier.height(16.dp))
 
         // 3. 标题与来源署名：忠实展示原标题，B 站保留 UP 主入口，其它来源展示艺术家与平台图标。
-        Row(
+        PlayerSongInfoRow(
+            showHint = guide.visible,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = currentSong?.displayName()?.takeIf { it.isNotBlank() } ?: "未在播放",
+                    text = displayTitle?.takeIf { it.isNotBlank() } ?: "未在播放",
                     softWrap = true,
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontFamily = FontFamily.Serif,
@@ -226,6 +232,7 @@ fun BBPlayerPlaybackPortraitContent(
                 val source = remember(currentSong) {
                     currentSong?.movRecordingSource() ?: MovRecordingSource.UNKNOWN
                 }
+                val neteaseAccessTag = currentSong?.neteaseAccessTag()
                 val bylineStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
                 if (biliUploaderByline != null) {
                     Spacer(Modifier.height(6.dp))
@@ -255,17 +262,30 @@ fun BBPlayerPlaybackPortraitContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        neteaseAccessTag?.let { tag ->
+                            NeteaseVipBadge(tag = tag)
+                        }
                     }
-                } else if (source != MovRecordingSource.UNKNOWN) {
+                } else if (source != MovRecordingSource.UNKNOWN || neteaseAccessTag != null) {
                     Spacer(Modifier.height(6.dp))
-                    MovSourceMark(
-                        source = source,
-                        size = 14.dp,
-                        tint = moe.ouom.neriplayer.ui.component.classical.movSourceMarkTint(
-                            source,
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (source != MovRecordingSource.UNKNOWN) {
+                            MovSourceMark(
+                                source = source,
+                                size = 14.dp,
+                                tint = moe.ouom.neriplayer.ui.component.classical.movSourceMarkTint(
+                                    source,
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
+                        neteaseAccessTag?.let { tag ->
+                            NeteaseVipBadge(tag = tag)
+                        }
+                    }
                 }
             }
             Box(
@@ -288,17 +308,13 @@ fun BBPlayerPlaybackPortraitContent(
         Spacer(Modifier.height(12.dp))
 
         // 4. 进度条：独立子组合订阅播放进度，避免 250ms tick 触发整页重组
-        BBPlayerProgressSection(
-            playbackDurationMs = playbackDurationMs,
-            onSeekTo = onSeekTo,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-        )
+        key(currentSong?.stableKey(), currentSong?.biliPlaybackCidOrNull()) {
+            BBPlayerProgressSection(playbackDurationMs, chapters, seekEnabled, onSeekTo, onChapterSelected)
+        }
 
         Spacer(Modifier.height(16.dp))
 
-        // 5. 主控制区：随机、上一首、播放/暂停、下一首、循环
+        // 5. 主控制区
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -306,9 +322,19 @@ fun BBPlayerPlaybackPortraitContent(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Outlined.Shuffle, stringResource(R.string.player_shuffle),
-                    tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onCyclePlaybackMode, modifier = Modifier.size(48.dp)) {
+                val (icon, label) = when (playbackMode) {
+                    PlaybackOrderMode.SEQUENTIAL -> ImageVector.vectorResource(R.drawable.ic_play_sequential) to R.string.classical_repeat_off
+                    PlaybackOrderMode.REPEAT_ALL -> Icons.Outlined.Repeat to R.string.classical_repeat_all
+                    PlaybackOrderMode.REPEAT_ONE -> Icons.Filled.RepeatOne to R.string.classical_repeat_one
+                    PlaybackOrderMode.SHUFFLE -> Icons.Outlined.Shuffle to R.string.player_shuffle_play
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = stringResource(label),
+                    tint = if (playbackMode == PlaybackOrderMode.SEQUENTIAL) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary
+                )
             }
             IconButton(
                 onClick = onPrev,
@@ -356,44 +382,12 @@ fun BBPlayerPlaybackPortraitContent(
                     tint = MaterialTheme.colorScheme.onSurface
                 )
             }
-            IconButton(onClick = onCycleRepeatMode, modifier = Modifier.size(48.dp)) {
-                Icon(if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Outlined.Repeat,
-                    stringResource(when (repeatMode) {
-                        Player.REPEAT_MODE_ONE -> R.string.classical_repeat_one
-                        Player.REPEAT_MODE_ALL -> R.string.classical_repeat_all
-                        else -> R.string.classical_repeat_off
-                    }), tint = if (repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onOpenParts != null) {
-                IconButton(onClick = onOpenParts, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.GridView, stringResource(R.string.classical_all_parts))
-                }
-            }
-            IconButton(
-                onClick = onChooseCollection,
-                enabled = currentSong != null,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, stringResource(R.string.classical_collect_to))
-            }
             IconButton(onClick = onOpenSleepTimer, modifier = Modifier.size(48.dp)) {
                 Icon(
                     Icons.Outlined.Timer,
                     stringResource(if (sleepTimerActive) R.string.sleep_timer_running else R.string.sleep_timer_title),
                     tint = if (sleepTimerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            IconButton(onClick = onShare, enabled = currentSong != null, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Outlined.Share, stringResource(R.string.action_share))
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -403,56 +397,19 @@ fun BBPlayerPlaybackPortraitContent(
 @Composable
 private fun BBPlayerProgressSection(
     playbackDurationMs: Long,
+    chapters: BiliPartChapters?,
+    seekEnabled: Boolean,
     onSeekTo: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    onChapterSelected: (Long) -> Unit
 ) {
-    val playbackPositionMs by PlayerManager.playbackPositionFlow.collectAsStateWithLifecycle()
-    var draggingProgressFraction by remember { mutableStateOf<Float?>(null) }
-    val displayFraction = if (playbackDurationMs > 0L) {
-        (draggingProgressFraction ?: (playbackPositionMs.toFloat() / playbackDurationMs))
-            .coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val durationText = remember(playbackDurationMs) { formatClassicalDuration(playbackDurationMs) }
-    val currentMs = draggingProgressFraction?.let {
-        (it * playbackDurationMs).toLong()
-    } ?: playbackPositionMs
-
-    Column(modifier = modifier) {
-        Slider(
-            value = displayFraction,
-            onValueChange = { fraction -> draggingProgressFraction = fraction },
-            onValueChangeFinished = {
-                val targetMs = ((draggingProgressFraction ?: 0f) * playbackDurationMs).toLong()
-                onSeekTo(targetMs)
-                draggingProgressFraction = null
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatClassicalDuration(currentMs),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = durationText,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+    val positionMs by PlayerManager.playbackPositionFlow.collectAsStateWithLifecycle()
+    ChapterProgress(
+        positionMs = positionMs,
+        durationMs = playbackDurationMs,
+        part = chapters,
+        seekEnabled = seekEnabled,
+        onSeekTo = onSeekTo,
+        onChapterSelected = onChapterSelected,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+    )
 }

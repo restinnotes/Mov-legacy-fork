@@ -130,6 +130,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -137,12 +138,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.core.api.netease.NeteaseRealIpMode
+import moe.ouom.neriplayer.core.api.qq.QqMusic
 import moe.ouom.neriplayer.core.classical.ClassicalLowPower
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.data.auth.common.SavedCookieAuthState
 import moe.ouom.neriplayer.data.auth.youtube.YouTubeAuthState
+import moe.ouom.neriplayer.data.sync.webdav.MovBoundProvider
 import moe.ouom.neriplayer.data.settings.AdvancedBlurQuality
 import moe.ouom.neriplayer.data.settings.FloatingLyricsPreferences
 import moe.ouom.neriplayer.data.settings.LyricFontScaleTarget
@@ -189,8 +192,12 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.about.SettingsAboutContent
 import moe.ouom.neriplayer.ui.screen.tab.settings.auth.LoginSuccessDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.auth.SettingsBiliAuthDialogs
 import moe.ouom.neriplayer.ui.screen.tab.settings.auth.SettingsNeteaseAuthDialogs
+import moe.ouom.neriplayer.ui.screen.tab.settings.auth.SettingsQqAuthDialogs
 import moe.ouom.neriplayer.ui.screen.tab.settings.auth.SettingsYouTubeAuthDialogs
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.LazyAnimatedVisibility
+import moe.ouom.neriplayer.ui.screen.tab.settings.component.MovAccountBindingOverviewCard
+import moe.ouom.neriplayer.ui.screen.tab.settings.component.MovAccountBindingSyncAndSecurityCards
+import moe.ouom.neriplayer.ui.screen.tab.settings.component.providerSyncBadge
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.PlaybackServiceIdleShutdownSetting
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.SettingsAudioQualitySection
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.SettingsBackupRestoreSection
@@ -225,7 +232,8 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsResponsiveDe
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionIntro
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.SettingsPage
-import moe.ouom.neriplayer.ui.screen.tab.settings.page.SettingsHomePageGroups
+import moe.ouom.neriplayer.ui.screen.tab.settings.page.movSettingsGroups
+import moe.ouom.neriplayer.ui.screen.tab.settings.page.movHomeEntry
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.resolveSettingsHomePageGroups
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.SettingsSearchEntry
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.backTargetPage
@@ -241,6 +249,8 @@ import moe.ouom.neriplayer.ui.feedback.AppFeedback
 import moe.ouom.neriplayer.ui.util.currentWindowWidthDp
 import moe.ouom.neriplayer.ui.viewmodel.BackupRestoreViewModel
 import moe.ouom.neriplayer.ui.viewmodel.ConfigTransferViewModel
+import moe.ouom.neriplayer.ui.viewmodel.MovAccountBindingUiState
+import moe.ouom.neriplayer.ui.viewmodel.MovAccountBindingViewModel
 import moe.ouom.neriplayer.ui.viewmodel.auth.BiliAuthEvent
 import moe.ouom.neriplayer.ui.viewmodel.auth.BiliAuthViewModel
 import moe.ouom.neriplayer.ui.viewmodel.auth.YouTubeAuthEvent
@@ -464,7 +474,7 @@ private fun SettingsSearchResultRow(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 @Suppress("AssignedValueIsNeverRead")
 fun SettingsScreen(
@@ -687,6 +697,12 @@ fun SettingsScreen(
     var showBiliSavedCookieDialog by remember { mutableStateOf(false) }
     var showYouTubeSheet by remember { mutableStateOf(false) }
     var showYouTubeSavedCookieDialog by remember { mutableStateOf(false) }
+    var showQqSheet by remember { mutableStateOf(false) }
+    var showQqSavedCookieDialog by remember { mutableStateOf(false) }
+    var qqSheetInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var qqAccountId by remember { mutableStateOf("") }
+    var qqAccountChecking by remember { mutableStateOf(true) }
+    var qqAccountCheckFailed by remember { mutableStateOf(false) }
 
     var showColorPickerDialog by remember { mutableStateOf(false) }
     var showDpiDialog by remember { mutableStateOf(false) }
@@ -723,6 +739,9 @@ fun SettingsScreen(
     var neteaseSheetInitialTab by rememberSaveable { mutableIntStateOf(0) }
     val youtubeVm: YouTubeAuthViewModel = viewModel()
     var youtubeSheetInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    val movAccountBindingVm: MovAccountBindingViewModel = viewModel()
+    val movAccountBindingState by movAccountBindingVm.uiState.collectAsStateWithLifecycleCompat()
+    var showMovDevicesDialog by remember { mutableStateOf(false) }
     
     // 备份与恢复
     val backupRestoreVm: BackupRestoreViewModel = viewModel()
@@ -1298,12 +1317,22 @@ fun SettingsScreen(
         }
         resolveSettingsHomePageGroups().forEachIndexed { groupIndex, pages ->
             item(key = "settings_group_$groupIndex") {
-                MiuixSettingsPageGroupCard(
-                    pages = pages,
-                    onPageClick = { page -> activeSettingsPage = page },
-                    selectedPage = activeSettingsPage?.backTargetPage() ?: activeSettingsPage,
-                    modifier = Modifier.animateItem()
-                )
+                val selected = activeSettingsPage?.backTargetPage() ?: activeSettingsPage
+                Column(Modifier.animateItem()) {
+                    if (ClassicalLowPower.enabled) {
+                        Text(
+                            text = stringResource(movSettingsGroups[groupIndex].first),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
+                        )
+                    }
+                    MiuixSettingsPageGroupCard(
+                        pages = pages,
+                        onPageClick = { page -> activeSettingsPage = page },
+                        selectedPage = selected?.movHomeEntry()?.first ?: selected
+                    )
+                }
             }
         }
     }
@@ -1317,8 +1346,9 @@ fun SettingsScreen(
                 content = settingsHomeContent
             )
         } else {
+            val entry = selectedPage.movHomeEntry()
             MiuixSettingsResponsiveDetailScaffold(
-                title = stringResource(selectedPage.titleRes),
+                title = stringResource(entry?.title ?: selectedPage.titleRes),
                 onBack = ::navigateBackFromActiveSettingsPage,
                 listState = detailListStates.getValue(selectedPage),
                 topAppBarState = detailTopAppBarStates.getValue(selectedPage),
@@ -1331,6 +1361,20 @@ fun SettingsScreen(
                 homeContent = settingsHomeContent
             ) {
                 item(key = "${selectedPage.name}:header") {
+                    if (entry != null && entry.pages.size > 1) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            entry.pages.forEach { page ->
+                                FilterChip(
+                                    selected = page == selectedPage,
+                                    onClick = { activeSettingsPage = page },
+                                    label = { Text(stringResource(page.titleRes)) }
+                                )
+                            }
+                        }
+                    }
                     MiuixSettingsHeader(
                         icon = selectedPage.icon,
                         title = stringResource(selectedPage.titleRes),
@@ -1541,11 +1585,38 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.Accounts -> {
+                    miuixSettingsSectionCardItem("${selectedPage.name}:mov_account") {
+                        MovAccountBindingOverviewCard(
+                            vm = movAccountBindingVm,
+                            onOpenMovLogin = { showWebDavConfigDialog = true },
+                            onOpenDevicesDialog = { showMovDevicesDialog = true }
+                        )
+                    }
                     miuixSettingsSectionCardItem("${selectedPage.name}:content") {
                         SettingsLoginExpandedContent(
                             biliVm = biliVm,
                             youtubeVm = youtubeVm,
                             neteaseVm = neteaseVm,
+                            bindingState = movAccountBindingState,
+                            qqAccountId = qqAccountId,
+                            qqAccountChecking = qqAccountChecking,
+                            qqAccountCheckFailed = qqAccountCheckFailed,
+                            onQqAccountStateLoaded = { id, checking, failed ->
+                                if (id != null) {
+                                    qqAccountId = id
+                                }
+                                qqAccountChecking = checking
+                                qqAccountCheckFailed = failed
+                            },
+                            onOpenQqSheet = { tab ->
+                                inlineMsg = null
+                                qqSheetInitialTab = tab
+                                showQqSheet = true
+                            },
+                            onOpenQqSavedCookieDialog = {
+                                inlineMsg = null
+                                showQqSavedCookieDialog = true
+                            },
                             onOpenBiliSheet = { tab ->
                                 inlineMsg = null
                                 biliSheetInitialTab = tab
@@ -1574,6 +1645,15 @@ fun SettingsScreen(
                                 showNeteaseSheet = true
                             }
                         )
+                    }
+                    if (movAccountBindingState.isMovLoggedIn) {
+                        miuixSettingsSectionCardItem("${selectedPage.name}:mov_sync_security") {
+                            MovAccountBindingSyncAndSecurityCards(
+                                vm = movAccountBindingVm,
+                                showDevicesDialog = showMovDevicesDialog,
+                                onShowDevicesDialogChange = { showMovDevicesDialog = it }
+                            )
+                        }
                     }
                 }
 
@@ -2355,6 +2435,47 @@ fun SettingsScreen(
             youtubeVm.clearAuth()
         }
     )
+
+    SettingsQqAuthDialogs(
+        showSheet = showQqSheet,
+        initialTab = qqSheetInitialTab,
+        onDismissSheet = { showQqSheet = false },
+        inlineMsg = inlineMsg,
+        onInlineMsgChange = { inlineMsg = it },
+        showSavedCookieDialog = showQqSavedCookieDialog,
+        onDismissSavedCookieDialog = { showQqSavedCookieDialog = false },
+        onOpenSheetAtTab = { tab ->
+            inlineMsg = null
+            qqSheetInitialTab = tab
+            showQqSheet = true
+        },
+        onLogout = {
+            showQqSavedCookieDialog = false
+            scope.launch {
+                try {
+                    QqMusic.setAccount(null)
+                    qqAccountId = ""
+                    qqAccountCheckFailed = false
+                    showSettingsMessage(composeResources.getString(R.string.auth_cookie_cleared))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    showSettingsMessage(composeResources.getString(R.string.qq_error))
+                }
+            }
+        },
+        onSignedIn = { account, fromCookieImport ->
+            showQqSavedCookieDialog = false
+            inlineMsg = null
+            showQqSheet = false
+            qqAccountId = account
+            qqAccountChecking = false
+            qqAccountCheckFailed = false
+            if (fromCookieImport) {
+                loginSuccessTitle = composeResources.getString(R.string.qq_signed_in)
+            }
+        }
+    )
     loginSuccessTitle?.let { title ->
         LoginSuccessDialog(
             title = title,
@@ -2771,9 +2892,15 @@ fun SettingsScreen(
 
     SettingsWebDavDialogs(
         showWebDavConfigDialog = showWebDavConfigDialog,
-        onShowWebDavConfigDialogChange = { showWebDavConfigDialog = it },
+        onShowWebDavConfigDialogChange = {
+            showWebDavConfigDialog = it
+            if (!it) movAccountBindingVm.refresh(context)
+        },
         showClearWebDavConfigDialog = showClearWebDavConfigDialog,
-        onShowClearWebDavConfigDialogChange = { showClearWebDavConfigDialog = it }
+        onShowClearWebDavConfigDialogChange = {
+            showClearWebDavConfigDialog = it
+            if (!it) movAccountBindingVm.refresh(context)
+        }
     )
 
     if (showDownloadDirectorySwitchWarningDialog) {
@@ -4294,6 +4421,13 @@ private fun SettingsLoginExpandedContent(
     biliVm: BiliAuthViewModel,
     youtubeVm: YouTubeAuthViewModel,
     neteaseVm: NeteaseAuthViewModel,
+    bindingState: MovAccountBindingUiState = MovAccountBindingUiState(),
+    qqAccountId: String,
+    qqAccountChecking: Boolean,
+    qqAccountCheckFailed: Boolean,
+    onQqAccountStateLoaded: (id: String?, checking: Boolean, failed: Boolean) -> Unit,
+    onOpenQqSheet: (Int) -> Unit,
+    onOpenQqSavedCookieDialog: () -> Unit,
     onOpenBiliSheet: (Int) -> Unit,
     onOpenBiliSavedCookieDialog: () -> Unit,
     onOpenYouTubeSavedCookieDialog: () -> Unit,
@@ -4304,11 +4438,32 @@ private fun SettingsLoginExpandedContent(
     val biliAuthUiState by biliVm.uiState.collectAsStateWithLifecycleCompat()
     val youtubeAuthUiState by youtubeVm.uiState.collectAsStateWithLifecycleCompat()
     val neteaseAuthUiState by neteaseVm.uiState.collectAsStateWithLifecycleCompat()
+    val qqAccountRevision by QqMusic.accountRevision.collectAsStateWithLifecycleCompat()
 
     LaunchedEffect(biliVm, youtubeVm, neteaseVm) {
         biliVm.refreshAuthHealth()
         neteaseVm.refreshAuthHealth()
         youtubeVm.refreshAuthHealth()
+    }
+
+    LaunchedEffect(qqAccountRevision) {
+        onQqAccountStateLoaded(null, true, false)
+        try {
+            val id = QqMusic.account()
+            onQqAccountStateLoaded(id, false, false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            onQqAccountStateLoaded(null, false, true)
+        }
+    }
+
+    val qqStatusText = when {
+        qqAccountChecking -> stringResource(R.string.qq_loading)
+        qqAccountCheckFailed -> stringResource(R.string.qq_check_failed)
+        qqAccountId.isEmpty() -> stringResource(R.string.settings_qq_status_missing)
+        qqAccountId == "expired" -> stringResource(R.string.settings_qq_status_expired)
+        else -> stringResource(R.string.qq_check) + " " + qqAccountId
     }
 
     val biliStatusText = when (biliAuthUiState.health.state) {
@@ -4390,36 +4545,16 @@ private fun SettingsLoginExpandedContent(
                 )
             },
             headlineContent = { Text(stringResource(R.string.platform_bilibili)) },
-            supportingContent = { Text(biliStatusText) },
+            supportingContent = {
+                val badge = providerSyncBadge(bindingState, MovBoundProvider.BILIBILI, biliAuthUiState.hasSavedCookies)
+                Text(if (badge != null) "$biliStatusText · $badge" else biliStatusText)
+            },
             modifier = Modifier.settingsItemClickable(
                 onClick = {
                     if (biliAuthUiState.hasSavedCookies) {
                         onOpenBiliSavedCookieDialog()
                     } else {
                         onOpenBiliSheet(0)
-                    }
-                }
-            ),
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        )
-
-        ListItem(
-            leadingContent = {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_youtube),
-                    contentDescription = stringResource(R.string.common_youtube),
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            },
-            headlineContent = { Text(stringResource(R.string.common_youtube)) },
-            supportingContent = { Text(youtubeStatusText) },
-            modifier = Modifier.settingsItemClickable(
-                onClick = {
-                    if (youtubeAuthUiState.hasSavedAuth) {
-                        onOpenYouTubeSavedCookieDialog()
-                    } else {
-                        onOpenYouTubeSheet()
                     }
                 }
             ),
@@ -4436,13 +4571,68 @@ private fun SettingsLoginExpandedContent(
                 )
             },
             headlineContent = { Text(stringResource(R.string.platform_netease)) },
-            supportingContent = { Text(neteaseStatusText) },
+            supportingContent = {
+                val badge = providerSyncBadge(bindingState, MovBoundProvider.NETEASE, neteaseAuthUiState.hasSavedCookies)
+                Text(if (badge != null) "$neteaseStatusText · $badge" else neteaseStatusText)
+            },
             modifier = Modifier.settingsItemClickable(
                 onClick = {
                     if (neteaseAuthUiState.hasSavedCookies) {
                         onOpenNeteaseSavedCookieDialog()
                     } else {
                         onOpenNeteaseSheet()
+                    }
+                }
+            ),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+        )
+
+        ListItem(
+            leadingContent = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_qq_music),
+                    contentDescription = stringResource(R.string.qq_source),
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            headlineContent = { Text(stringResource(R.string.qq_source)) },
+            supportingContent = {
+                val badge = providerSyncBadge(bindingState, MovBoundProvider.QQ, qqAccountId.isNotEmpty() && qqAccountId != "expired")
+                Text(if (badge != null) "$qqStatusText · $badge" else qqStatusText)
+            },
+            modifier = Modifier.settingsItemClickable(
+                onClick = {
+                    if (qqAccountId.isNotEmpty()) {
+                        onOpenQqSavedCookieDialog()
+                    } else {
+                        onOpenQqSheet(0)
+                    }
+                }
+            ),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+        )
+
+        ListItem(
+            leadingContent = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_youtube),
+                    contentDescription = stringResource(R.string.common_youtube),
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            headlineContent = { Text(stringResource(R.string.common_youtube)) },
+            supportingContent = {
+                val badge = providerSyncBadge(bindingState, MovBoundProvider.YOUTUBE, youtubeAuthUiState.hasSavedAuth)
+                Text(if (badge != null) "$youtubeStatusText · $badge" else youtubeStatusText)
+            },
+            modifier = Modifier.settingsItemClickable(
+                onClick = {
+                    if (youtubeAuthUiState.hasSavedAuth) {
+                        onOpenYouTubeSavedCookieDialog()
+                    } else {
+                        onOpenYouTubeSheet()
                     }
                 }
             ),

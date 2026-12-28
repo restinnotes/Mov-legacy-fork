@@ -46,6 +46,8 @@ import moe.ouom.neriplayer.data.platform.netease.CachedNeteasePlaylistDetail
 import moe.ouom.neriplayer.data.platform.netease.CachedNeteasePlaylistHeader
 import moe.ouom.neriplayer.data.platform.netease.CachedNeteasePlaylistTrack
 import moe.ouom.neriplayer.data.platform.netease.neteaseRadarCacheContext
+import moe.ouom.neriplayer.data.platform.netease.parseNeteasePrivilegeFeeMap
+import moe.ouom.neriplayer.data.platform.netease.parseNeteaseSongFee
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.viewmodel.artist.parseNeteaseArtistSummaries
@@ -822,12 +824,13 @@ class NeteaseCollectionDetailViewModel(application: Application) : AndroidViewMo
             isAlbum = false
         )
 
+        val privilegeFees = parseNeteasePrivilegeFeeMap(root)
         val list = mutableListOf<SongItem>()
         val tracksArr = pl.optJSONArray("tracks")
         if (tracksArr != null) {
             for (i in 0 until tracksArr.length()) {
                 val t = tracksArr.optJSONObject(i) ?: continue
-                parseSongItem(t)?.let { list.add(it) }
+                parseSongItem(t, privilegeFees = privilegeFees)?.let { list.add(it) }
             }
         }
         val trackIds = mutableListOf<Long>()
@@ -864,12 +867,13 @@ class NeteaseCollectionDetailViewModel(application: Application) : AndroidViewMo
             isAlbum = true
         )
 
+        val privilegeFees = parseNeteasePrivilegeFeeMap(root)
         val list = mutableListOf<SongItem>()
         val tracksArr = root.optJSONArray("songs")
         if (tracksArr != null) {
             for (i in 0 until tracksArr.length()) {
                 val t = tracksArr.optJSONObject(i) ?: continue
-                parseSongItem(t, coverFallback = cover)?.let { list.add(it) }
+                parseSongItem(t, coverFallback = cover, privilegeFees = privilegeFees)?.let { list.add(it) }
             }
         }
         return ParsedDetail(header, list)
@@ -883,7 +887,8 @@ class NeteaseCollectionDetailViewModel(application: Application) : AndroidViewMo
 
     private fun parseSongItem(
         t: JSONObject,
-        coverFallback: String? = null
+        coverFallback: String? = null,
+        privilegeFees: Map<Long, Int> = emptyMap()
     ): SongItem? {
         val id = t.optLong("id", 0L)
         val name = t.optString("name", "")
@@ -911,7 +916,8 @@ class NeteaseCollectionDetailViewModel(application: Application) : AndroidViewMo
             originalCoverUrl = cover.takeIf { it.isNotBlank() },
             channelId = "netease",
             audioId = id.toString(),
-            neteaseArtists = artistItems
+            neteaseArtists = artistItems,
+            neteaseFee = parseNeteaseSongFee(t, privilegeFees[id])
         )
     }
 
@@ -949,10 +955,11 @@ class NeteaseCollectionDetailViewModel(application: Application) : AndroidViewMo
         val code = root.optInt("code", -1)
         require(code == 200) { getApplication<Application>().getString(R.string.error_api_code, code) }
         val songs = root.optJSONArray("songs") ?: return emptyList()
+        val privilegeFees = parseNeteasePrivilegeFeeMap(root)
         val out = mutableListOf<SongItem>()
         for (i in 0 until songs.length()) {
             val t = songs.optJSONObject(i) ?: continue
-            parseSongItem(t)?.let { out.add(it) }
+            parseSongItem(t, privilegeFees = privilegeFees)?.let { out.add(it) }
         }
         return out
     }

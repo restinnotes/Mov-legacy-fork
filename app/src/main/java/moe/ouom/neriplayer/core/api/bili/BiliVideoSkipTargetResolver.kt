@@ -43,7 +43,7 @@ private fun BiliClient.VideoBasicInfo.toBiliVideoSkipTargetOptions(): List<BiliV
             ?: return@mapNotNull null
         BiliVideoSkipTargetOption(
             target = target,
-            label = page.part.trim().ifBlank { "P${page.page}" },
+            label = pageTitle(page).trim().ifBlank { "P${page.page}" },
             durationMs = page.durationSec.toLong().coerceAtLeast(0L) * 1_000L
         )
     }

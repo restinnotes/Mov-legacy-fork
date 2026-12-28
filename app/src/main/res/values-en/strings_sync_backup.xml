@@ -28,6 +28,16 @@
     <string name="sync_title">Sync</string>
     <string name="sync_auto">Auto Sync</string>
     <string name="sync_now">Sync Now</string>
+    <string name="sync_running">Syncing…</string>
+    <string name="sync_last_success">Last successful sync: %s</string>
+    <string name="sync_never_succeeded">No successful sync on this device yet</string>
+    <string name="sync_problem_at">Sync failed %1$s · %2$s</string>
+    <string name="sync_problem_network">Cannot connect. Check your network and retry.</string>
+    <string name="sync_problem_key">Enter your recovery code in Encryption and recovery.</string>
+    <string name="sync_problem_login">Session expired. Sign in again.</string>
+    <string name="sync_problem_other">Please try again later.</string>
+    <string name="sync_changes_pending">New local changes are waiting to sync.</string>
+    <string name="sync_try_again">Retry</string>
     <string name="sync_not_synced">Not Synced</string>
     <string name="sync_success">Sync Successful</string>
     <string name="sync_failed">Sync Failed</string>
@@ -89,8 +99,8 @@
     <string name="webdav_username_placeholder">your-username</string>
     <string name="webdav_password_label">Password</string>
     <string name="webdav_base_path_label">Initial Path</string>
-    <string name="webdav_base_path_placeholder">backup/neriplayer</string>
-    <string name="webdav_remote_file_hint">The file will be saved as a file named neriplayer-sync.json and appended automatically.</string>
+    <string name="webdav_base_path_placeholder">Mov</string>
+    <string name="webdav_remote_file_hint">The sync file will be saved automatically under the directory above.</string>
     <string name="webdav_validate_and_save">Validate &amp; Save</string>
     <string name="webdav_validate_success">WebDAV configured successfully</string>
     <string name="webdav_validate_failed">WebDAV configuration failed: %s</string>

@@ -5,7 +5,7 @@ private val partHeading = Regex(
 )
 
 private val credit = Regex(
-    """(?ix)(?:作曲(?!家)|演奏|指[挥揮]|[录錄]音|改[编編]|[钢鋼]琴|來源|来源|原始[录錄]音|原始演出[档檔]案[号號]|档案号|檔案號|录音编号|錄音編號|矩阵号|矩陣號|小提琴|大提琴|中提琴|羽管[键鍵]琴|管[风風]琴|[长長]笛|雙簧管|双簧管|[单單]簧管|[圆圓]号|[乐樂][团團]|[团團](?=\s*$|[\s:：/])|[独獨][奏唱]|[男女][高中低]音|合唱|四重奏|三重奏|五重奏|六重奏|室内[乐樂]|室內[乐樂]|管弦|交[响響]|[爱愛][乐樂]|[乐樂][队隊]|伴奏|[协協]奏|演唱|[现現][场場]|[实實][况況]|音乐会|音樂會|唱片|[专專][辑輯]|[厂廠]牌|\b(?:matrix|take|recording|recordings|rec|performer|performed|piano|pianist|conductor|conducted|orchestra|orchester|orchestre|philharmonic|philharmoniker|philharmonia|symphony|symphoniker|sinfonieorchester|violin|violinist|cello|cellist|source|soprano|baritone|tenor|bass|alto|quartet|quartett|quatuor|quintet|trio|ensemble|choir|chorus|harpsichord|harpsichordist|organ|organist|viola|violist|flute|flutist|oboe|oboist|clarinet|clarinetist|horn|trumpet|soloist|singer|vocal|dir|cond|pf|vn|vc|vla|live|recorded|concert|recital|enregistrement|aufnahme|venue|label|album|cd|disc|track)\b)"""
+    """(?i)(?:^(?:(?:recorded|recording|matrix|take|rec\.?|conducted|performed)\b|[录錄]音|指[挥揮]|演奏)|(?:[钢鋼]琴|[小中大]提琴|[乐樂][团團]|[乐樂][队隊]|合唱[团團]|指[挥揮]|\b(?:piano|violin|cello|conductor|orchestra|philharmonic|quartet|trio|ensemble|choir|soprano|tenor|baritone|bass))$)"""
 )
 
 private val proseBio = Regex(
@@ -38,6 +38,7 @@ internal fun biliPartDescriptionHeading(description: String, partIndex: Int?): S
     }.orEmpty()
 }
 
+private val production = Regex("""^(?:producer|engineer|制作人|製作人)\s*[:：–—-]""", RegexOption.IGNORE_CASE)
 internal fun biliDescriptionCredits(description: String, partIndex: Int?): String {
     val common = mutableListOf<String>()
     val selected = mutableListOf<String>()
@@ -55,7 +56,9 @@ internal fun biliDescriptionCredits(description: String, partIndex: Int?): Strin
         } else if (!isProseLine(trimmed) && !chatterNoise.containsMatchIn(trimmed)) {
             if (section == partIndex && partIndex != null && trimmed.length <= 160) {
                 selected += trimmed
-            } else if (section == null && (credit.containsMatchIn(trimmed) || (trimmed.length <= 96 && structuredCredit.containsMatchIn(trimmed)))) {
+            } else if (section == null && !production.containsMatchIn(trimmed) &&
+                (partIndex == null || (trimmed.length <= 96 && trimmed.none { it in "。！？" })) &&
+                (credit.containsMatchIn(trimmed) || (trimmed.length <= 96 && structuredCredit.containsMatchIn(trimmed)))) {
                 common += trimmed
             }
         }

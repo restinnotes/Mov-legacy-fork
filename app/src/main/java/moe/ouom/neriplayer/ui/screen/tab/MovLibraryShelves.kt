@@ -68,6 +68,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.R
+import moe.ouom.neriplayer.core.api.qq.QqCollection
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalBiliFolderFilter
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalCatalog
 import moe.ouom.neriplayer.core.classical.catalog.RecordingRecognition
@@ -194,7 +195,9 @@ internal fun MovAllCollections(
     onAlbum: (AlbumSummary) -> Unit,
     onYoutube: (YouTubeMusicPlaylist) -> Unit,
     scope: LibraryTab,
-    query: String
+    query: String,
+    qqPlaylists: List<QqCollection>,
+    onQq: (QqCollection) -> Unit
 ) {
     val context = LocalContext.current
     val repo = remember(context) { FavoritePlaylistRepository.getInstance(context) }
@@ -202,6 +205,7 @@ internal fun MovAllCollections(
     val local = stringResource(R.string.library_tab_local)
     val bili = stringResource(R.string.mov_bili)
     val netease = stringResource(R.string.library_tab_netease)
+    val qq = stringResource(R.string.qq_source)
     var showHiddenBili by rememberSaveable { mutableStateOf(false) }
 
     val biliFolderCandidates = remember(ui.biliPlaylists, saved) {
@@ -251,6 +255,11 @@ internal fun MovAllCollections(
         ui.neteaseAlbums.forEach { p ->
             add(ShelfRow("neteaseAlbum:${p.id}", p.name, p.picUrl, netease, p.size) { onAlbum(p) })
         }
+        if (scope == LibraryTab.COLLECTION || scope == LibraryTab.QQMUSIC) {
+            qqPlaylists.forEach { p ->
+                add(ShelfRow("qq:${p.key}", p.title, p.cover, qq, p.count) { onQq(p) })
+            }
+        }
         saved.filterNot { it.isDeleted }.forEach { f ->
             when (f.source) {
                 "bili" -> {
@@ -268,6 +277,7 @@ internal fun MovAllCollections(
     }.distinctBy { it.key }.filter {
         (when (scope) {
             LibraryTab.BILI -> it.key.startsWith("bili:")
+            LibraryTab.QQMUSIC -> it.key.startsWith("qq:")
             LibraryTab.NETEASE -> it.key.startsWith("netease:") || it.key.startsWith("neteaseAlbum:")
             else -> true
         }) && (query.isBlank() || it.title.contains(query.trim(), ignoreCase = true))

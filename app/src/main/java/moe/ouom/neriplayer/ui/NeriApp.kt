@@ -2836,6 +2836,8 @@ private fun NeriAppContent(
 
                     Destinations.Library.route -> LibraryHostScreen(
                         onSongClick = ::playSongsAndOpenNowPlaying,
+                        onSongPlayNext = ::addSongToQueueNextFromSearch,
+                        onSongAddToQueueEnd = ::addSongToQueueEndFromSearch,
                         onSongClickWithSourceRoute = ::playSongsAndOpenNowPlaying,
                         onPlayBiliAudioWithSourceRoute = ::playBiliAudioAndOpenNowPlayingWithSource,
                         onPlayBiliPartsWithSourceRoute = ::playBiliPartsAndOpenNowPlayingWithSource,
@@ -4295,7 +4297,9 @@ private fun NeriAppContent(
                                 ) + fadeOut(animationSpec = tween(durationMillis = 120))
                                 ) {
                                     val song = currentSong
-                                    val miniTitle = song?.displayName()
+                                    val miniTitle = song?.let {
+                                        moe.ouom.neriplayer.ui.component.classical.rememberSingleBiliTitle(it) ?: it.displayName()
+                                    }
                                         ?: composeResources.getString(R.string.nowplaying_no_playback)
                                     val miniArtist = song?.displayArtist().orEmpty()
                                     NeriMiniPlayerHost(

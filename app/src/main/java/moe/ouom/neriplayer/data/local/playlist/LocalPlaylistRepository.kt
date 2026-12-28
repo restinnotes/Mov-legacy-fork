@@ -2046,7 +2046,8 @@ class LocalPlaylistRepository private constructor(
             playlistContextId = currentSong.playlistContextId,
             sourceStableKey = currentSong.sourceStableKey,
             streamUrl = currentSong.streamUrl,
-            neteaseArtists = currentSong.neteaseArtists
+            neteaseArtists = currentSong.neteaseArtists,
+            neteaseFee = currentSong.neteaseFee
         )
     }
 

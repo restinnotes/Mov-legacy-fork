@@ -15,6 +15,29 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ExploreAggregateSearchTest {
+    @Test
+    fun `expanded terms follow completed searches and disappear during a query edit`() {
+        val state = ExploreUiState(
+            searchKeyword = "贝九", searchDisplayQuery = "贝九",
+            expandedQueries = listOf("贝九", "贝多芬 第九交响曲", "Beethoven Symphony No. 9")
+        )
+        assertEquals(listOf("贝多芬 第九交响曲", "Beethoven Symphony No. 9"), state.visibleSearchExpansions("贝九 "))
+        assertTrue(state.visibleSearchExpansions("贝五").isEmpty())
+        assertTrue(state.visibleSearchExpansions("").isEmpty())
+    }
+
+    @Test
+    fun `aggregate expansions deduplicate providers and survive pagination but not a fresh search`() {
+        val first = AggregateProviderState().acceptPage(1, emptyList(), true, listOf("Beethoven"))
+        val next = first.acceptPage(2, emptyList(), false)
+        val other = AggregateProviderState(expandedQueries = listOf("BEETHOVEN", "贝多芬"))
+        val state = ExploreUiState(aggregateEnabled = true, aggregate = AggregateSearchState(
+            keyword = "贝多芬", matchQuery = "贝多芬",
+            providers = mapOf(ClassicalAggregateSource.BILIBILI to next, ClassicalAggregateSource.NETEASE to other)
+        ))
+        assertEquals(listOf("Beethoven"), state.visibleSearchExpansions("贝多芬"))
+        assertTrue(next.acceptPage(1, emptyList(), false).expandedQueries.isEmpty())
+    }
 
     @Test
     fun `clean classical install defaults to bilibili`() {
@@ -144,6 +167,7 @@ class ExploreAggregateSearchTest {
             page = page,
             fetchBilibili = { error("different provider") },
             fetchYouTube = { error("disabled provider") },
+            fetchQq = { error("different provider") },
             fetchNetease = {
                 requests += it
                 listOf(ExploreSearchResult.Song(biliSong(it.toLong(), "fixture").copy(

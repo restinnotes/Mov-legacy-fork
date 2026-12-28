@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -146,6 +147,12 @@ import moe.ouom.neriplayer.data.local.playlist.model.buildLocalArtistSummaries
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.local.playlist.system.SystemLocalPlaylists
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.stableKey
+import moe.ouom.neriplayer.data.model.sameIdentityAs
+import moe.ouom.neriplayer.data.local.playlist.launchLocalPlaylistMutation
+import moe.ouom.neriplayer.core.api.qq.QqCollection
+import moe.ouom.neriplayer.core.api.qq.QqKind
+import moe.ouom.neriplayer.core.api.qq.QqMusic
 import moe.ouom.neriplayer.data.model.displayArtist
 import moe.ouom.neriplayer.data.model.displayName
 import moe.ouom.neriplayer.ui.LocalMiniPlayerHeight
@@ -257,6 +264,7 @@ private fun rememberHotPlaylists(): List<PlaybackStatsHotPlaylist>? {
 
 private fun LibraryTab?.isRefreshable(): Boolean {
     return when (this) {
+        LibraryTab.QQMUSIC,
         LibraryTab.BILI,
         LibraryTab.YTMUSIC,
         LibraryTab.NETEASE -> true
@@ -278,7 +286,9 @@ fun LibraryScreen(
     qqMusicListState: LazyListState,
     topAppBarState: TopAppBarState,
     onLocalPlaylistClick: (LocalPlaylist) -> Unit = {},
-    onOfflineSongClick: (List<moe.ouom.neriplayer.data.model.SongItem>, Int) -> Unit = { _, _ -> },
+    onSongClick: (List<SongItem>, Int) -> Unit = { _, _ -> },
+    onSongPlayNext: (SongItem) -> Unit = {},
+    onSongAddToQueueEnd: (SongItem) -> Unit = {},
     onOpenOfflineFolder: (LibraryOfflineFolder) -> Unit = {},
     onLocalArtistClick: (LocalArtistSummary) -> Unit = {},
     onHotPlaylistClick: (PlaybackStatsPeriod) -> Unit = {},
@@ -438,8 +448,56 @@ fun LibraryScreen(
     }
 
     val currentTab = orderedTabs.getOrNull(pagerState.currentPage)
+    val accountRevision by QqMusic.accountRevision.collectAsStateWithLifecycle()
+    var qqRefresh by remember { mutableIntStateOf(0) }
+    var qqLogin by remember { mutableStateOf(false) }
+    var qqSelected by remember(accountRevision, offlineMode) { mutableStateOf<QqCollection?>(null) }
+    val online = classical && !offlineMode
+    var qqLists by remember(accountRevision, online) { mutableStateOf<List<QqCollection>>(emptyList()) }
+    var qqStatus by remember(accountRevision, online) { mutableIntStateOf(R.string.qq_loading) }
+    LaunchedEffect(accountRevision, online, qqRefresh) {
+        if (!online) return@LaunchedEffect
+        qqStatus = R.string.qq_loading
+        try {
+            qqLists = QqMusic.browse(QqKind.MINE, "", 1).collections
+            qqStatus = 0
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.message == "qq_expired") {
+                qqLists = emptyList()
+                qqStatus = R.string.qq_mine_login
+            } else {
+                qqStatus = R.string.qq_error
+            }
+        }
+    }
+    if (qqLogin) QqLoginDialog(onDismiss = { qqLogin = false }, onSignedIn = { qqLogin = false })
+    val playlist = qqSelected
+    if (playlist != null) {
+        val ready by localPlaylistRepo.initializationReadyFlow.collectAsStateWithLifecycle(initialValue = false)
+        val favoriteKeys = remember(ui.localPlaylists, context) {
+            FavoritesPlaylist.firstOrNull(ui.localPlaylists, context)?.songs.orEmpty().mapTo(hashSetOf()) { it.stableKey() }
+        }
+        QqBrowser(
+            query = "", bottom = LocalMiniPlayerHeight.current + 8.dp,
+            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+            libraryPlaylist = playlist, onClosePlaylist = { qqSelected = null },
+            onPlay = onSongClick, onNext = onSongPlayNext, onQueue = onSongAddToQueueEnd,
+            favoriteKeys = favoriteKeys, ready = ready,
+            onFavorite = { song ->
+                scope.launchLocalPlaylistMutation("toggleFavoriteFromQqLibrary") {
+                    if (FavoritesPlaylist.firstOrNull(localPlaylistRepo.playlists.value, context)?.songs?.any { it.sameIdentityAs(song) } == true)
+                        localPlaylistRepo.removeFromFavorites(song)
+                    else localPlaylistRepo.addToFavorites(song)
+                }
+            }
+        )
+        return
+    }
     val refreshCurrentSource: () -> Unit = {
         when (currentTab) {
+            LibraryTab.QQMUSIC -> qqRefresh++
             LibraryTab.BILI -> vm.refreshBilibili()
             LibraryTab.YTMUSIC -> vm.refreshYouTubeMusicPlaylists()
             LibraryTab.NETEASE -> {
@@ -460,7 +518,7 @@ fun LibraryScreen(
             title = { Text(stringResource(R.string.library_title)) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             actions = {
-                if (currentTab.isRefreshable()) {
+                if (currentTab.isRefreshable() && !(currentTab == LibraryTab.QQMUSIC && offlineMode)) {
                     HapticIconButton(onClick = refreshCurrentSource) {
                         Icon(Icons.Filled.Refresh, stringResource(R.string.action_refresh))
                     }
@@ -541,20 +599,34 @@ fun LibraryScreen(
                     pageSpacing = 0.dp
                 ) { page ->
                     val tab = orderedTabs[safePageIndex(page, orderedTabs.size)]
-                    if (classical && (tab == LibraryTab.COLLECTION || tab == LibraryTab.BILI ||
-                            tab == LibraryTab.NETEASE || tab == LibraryTab.YTMUSIC)) {
+                    if (tab == LibraryTab.QQMUSIC && (offlineMode || qqStatus != 0)) {
+                        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (offlineMode) Text(stringResource(R.string.offline_mode_bottom_hint))
+                            else if (qqStatus == R.string.qq_loading) CircularProgressIndicator()
+                            else {
+                                Text(stringResource(qqStatus))
+                                if (qqStatus == R.string.qq_mine_login) {
+                                    HapticTextButton(onClick = { qqLogin = true }) { Text(stringResource(R.string.qq_login)) }
+                                } else {
+                                    HapticTextButton(onClick = { qqRefresh++ }) { Text(stringResource(R.string.qq_retry)) }
+                                }
+                            }
+                        }
+                    } else if (classical && (tab == LibraryTab.COLLECTION || tab == LibraryTab.BILI ||
+                            tab == LibraryTab.NETEASE || tab == LibraryTab.YTMUSIC || tab == LibraryTab.QQMUSIC)) {
                         MovAllCollections(ui, youtubeEnabled, offlineMode, when (tab) {
                             LibraryTab.BILI -> biliListState
                             LibraryTab.NETEASE -> neteaseListState
+                            LibraryTab.QQMUSIC -> qqMusicListState
                             LibraryTab.YTMUSIC -> youtubeMusicListState
                             else -> favoriteListState
                         }, onLocalPlaylistClick, onBiliPlaylistClick, onNeteasePlaylistClick,
-                            onNeteaseAlbumClick, onYouTubeMusicPlaylistClick, tab, shelfQuery)
+                            onNeteaseAlbumClick, onYouTubeMusicPlaylistClick, tab, shelfQuery, qqLists) { qqSelected = it }
                     } else when (tab) {
                         LibraryTab.LOCAL -> PersonalPlaylists()
                         LibraryTab.FAVORITE -> SavedCollections()
                         LibraryTab.COLLECTION -> SavedCollections()
-                        LibraryTab.OFFLINE -> MovOfflineShelf(ui.localPlaylists, shelfQuery, onOfflineSongClick,
+                        LibraryTab.OFFLINE -> MovOfflineShelf(ui.localPlaylists, shelfQuery, onSongClick,
                             onImport = { onOpenOfflineFolder(LibraryOfflineFolder.MY_FILES) },
                             onManageDownloads = { onOpenOfflineFolder(LibraryOfflineFolder.DOWNLOADS) })
                         LibraryTab.NETEASE,
@@ -587,9 +659,7 @@ fun LibraryScreen(
                             offlineMode = offlineMode
                         )
 
-                        LibraryTab.QQMUSIC -> QqMusicPlaylistList(
-                            listState = qqMusicListState
-                        )
+                        LibraryTab.QQMUSIC -> Unit // Handled by the shared collection shelf above.
                     }
                 }
             }
@@ -3539,52 +3609,5 @@ private fun favoriteSourceLabel(source: String): String {
         "bili" -> "Bilibili"
         FAVORITE_SOURCE_NETEASE_ARTIST -> stringResource(R.string.library_favorite_source_artist)
         else -> source
-    }
-}
-
-@Composable
-private fun QqMusicPlaylistList(
-    listState: LazyListState
-) {
-    val miniPlayerHeight = LocalMiniPlayerHeight.current
-
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp + miniPlayerHeight),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        val cardShape = RoundedCornerShape(12.dp)
-        // TODO: Implement QQ Music playlist list when type is available
-        item {
-            Card(
-                shape = cardShape,
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.Transparent
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                modifier = Modifier
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clip(cardShape)
-            ) {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.library_qqmusic_coming)) },
-                    supportingContent = {
-                        Text(stringResource(R.string.library_coming_soon), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    },
-                    colors = ListItemDefaults.colors(
-                        containerColor = Color.Transparent
-                    ),
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(56.dp)
-                        )
-                    }
-                )
-            }
-        }
     }
 }

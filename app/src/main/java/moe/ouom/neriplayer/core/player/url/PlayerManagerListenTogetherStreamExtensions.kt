@@ -102,6 +102,7 @@ internal fun PlayerManager.listenTogetherPlaybackSource(song: SongItem): Playbac
             PlaybackAudioSource.YOUTUBE_MUSIC
         song.channelId == ListenTogetherChannels.BILIBILI || isBiliTrack(song) ->
             PlaybackAudioSource.BILIBILI
+        song.channelId == "qq" -> PlaybackAudioSource.QQ
         else -> PlaybackAudioSource.NETEASE
     }
 }
@@ -194,7 +195,7 @@ internal fun listenTogetherQualityRank(
         PlaybackAudioSource.NETEASE -> NETEASE_LISTEN_TOGETHER_QUALITY_ORDER
         PlaybackAudioSource.BILIBILI -> BILI_LISTEN_TOGETHER_QUALITY_ORDER
         PlaybackAudioSource.YOUTUBE_MUSIC -> YOUTUBE_LISTEN_TOGETHER_QUALITY_ORDER
-        PlaybackAudioSource.LOCAL -> emptyList()
+        PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> emptyList()
     }.indexOf(normalized).takeIf { it >= 0 }
 }
 
@@ -223,7 +224,7 @@ private fun normalizeListenTogetherQualityKey(
         PlaybackAudioSource.YOUTUBE_MUSIC -> normalized.takeIf {
             it in YOUTUBE_LISTEN_TOGETHER_QUALITY_ORDER
         }
-        PlaybackAudioSource.LOCAL -> null
+        PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> null
     }
 }
 
@@ -232,6 +233,7 @@ private fun listenTogetherSourceKey(source: PlaybackAudioSource): String {
         PlaybackAudioSource.NETEASE -> "netease"
         PlaybackAudioSource.BILIBILI -> "bili"
         PlaybackAudioSource.YOUTUBE_MUSIC -> "youtube"
+        PlaybackAudioSource.QQ -> "qq"
         PlaybackAudioSource.LOCAL -> "local"
     }
 }
@@ -338,7 +340,7 @@ internal fun PlayerManager.listenTogetherFallbackResult(song: SongItem): SongUrl
         PlaybackAudioSource.NETEASE -> effectiveNeteaseQuality()
         PlaybackAudioSource.BILIBILI -> effectiveBiliQuality()
         PlaybackAudioSource.YOUTUBE_MUSIC -> effectiveYouTubeQuality()
-        PlaybackAudioSource.LOCAL -> ""
+        PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> ""
     }
     val legacyAudioInfo = listenTogetherFallbackAudioInfo(song)
     val candidates = orderListenTogetherStreamUrlsForPreference(
@@ -373,7 +375,7 @@ internal fun PlayerManager.listenTogetherPreferredQualityKey(song: SongItem): St
         PlaybackAudioSource.NETEASE -> effectiveNeteaseQuality()
         PlaybackAudioSource.BILIBILI -> effectiveBiliQuality()
         PlaybackAudioSource.YOUTUBE_MUSIC -> effectiveYouTubeQuality()
-        PlaybackAudioSource.LOCAL -> null
+        PlaybackAudioSource.QQ, PlaybackAudioSource.LOCAL -> null
     }
 }
 
@@ -427,6 +429,7 @@ internal fun buildListenTogetherFallbackAudioInfo(
                 }
             )
         }
+        PlaybackAudioSource.QQ -> PlaybackAudioInfo(source = PlaybackAudioSource.QQ)
         PlaybackAudioSource.LOCAL -> PlaybackAudioInfo(source = PlaybackAudioSource.LOCAL)
     }
 }

@@ -97,7 +97,7 @@ internal enum class SettingsPage(
         Icons.Outlined.Sync
     ),
     ListenTogether(
-        titleRes = R.string.listen_together_title,
+        titleRes = R.string.settings_listen_together_title,
         descriptionRes = R.string.settings_listen_together_expand,
         icon = Icons.Outlined.Cloud
     ),
@@ -143,17 +143,48 @@ internal val SettingsHomePageGroups: List<List<SettingsPage>> = listOf(
     )
 )
 
-/**
- * Classical 设置首页：与上游一致，仅去掉歌词页（底层歌词已关闭，留着是死入口）。
- * 其余 Motion/流量管理等保留——用户需要这些开关（尤其动效与卡顿相关）。
- */
+// Group existing destinations without changing search anchors, saved preferences or deep links.
+internal data class MovSettingsEntry(
+    val first: SettingsPage,
+    val title: Int = first.titleRes,
+    val description: Int = first.descriptionRes,
+    val pages: List<SettingsPage> = listOf(first)
+)
+
+internal val movSettingsGroups = listOf(
+    R.string.mov_group_accounts to listOf(
+        MovSettingsEntry(SettingsPage.Accounts, R.string.mov_home_accounts, R.string.mov_home_accounts_desc)
+    ),
+    R.string.mov_group_listen to listOf(
+        MovSettingsEntry(SettingsPage.Playback, R.string.mov_home_playback, R.string.mov_home_playback_desc,
+            listOf(SettingsPage.Playback, SettingsPage.AudioQuality, SettingsPage.PlaybackSource)),
+        MovSettingsEntry(SettingsPage.Theme, R.string.mov_home_appearance, R.string.mov_home_appearance_desc,
+            listOf(SettingsPage.Theme, SettingsPage.Personalization))
+    ),
+    R.string.mov_group_data to listOf(
+        MovSettingsEntry(SettingsPage.Downloads, R.string.mov_home_downloads, R.string.mov_home_downloads_desc,
+            listOf(SettingsPage.Downloads, SettingsPage.Storage, SettingsPage.TrafficManagement)),
+        MovSettingsEntry(SettingsPage.Backup, R.string.mov_home_backup),
+        MovSettingsEntry(SettingsPage.ListenTogether)
+    ),
+    R.string.mov_group_system to listOf(
+        MovSettingsEntry(SettingsPage.General, R.string.mov_home_general),
+        MovSettingsEntry(SettingsPage.Network, R.string.mov_home_advanced, R.string.mov_home_advanced_desc,
+            listOf(SettingsPage.Network, SettingsPage.Motion)),
+        MovSettingsEntry(SettingsPage.About)
+    )
+)
+
+internal fun SettingsPage.movHomeEntry(): MovSettingsEntry? =
+    if (moe.ouom.neriplayer.core.classical.ClassicalLowPower.enabled)
+        movSettingsGroups.firstNotNullOfOrNull { (_, entries) -> entries.find { this in it.pages } }
+    else null
+
 internal fun resolveSettingsHomePageGroups(): List<List<SettingsPage>> {
     if (!moe.ouom.neriplayer.core.classical.ClassicalLowPower.enabled) {
         return SettingsHomePageGroups
     }
-    return SettingsHomePageGroups.map { group ->
-        group.filterNot { it == SettingsPage.Lyrics }
-    }.filter { it.isNotEmpty() }
+    return movSettingsGroups.map { (_, entries) -> entries.map { it.first } }
 }
 
 internal fun SettingsPage.backTargetPage(): SettingsPage? = when (this) {

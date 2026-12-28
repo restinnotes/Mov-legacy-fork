@@ -47,6 +47,7 @@ enum class PlaybackSourceType {
     NETEASE,
     BILIBILI,
     YOUTUBE_MUSIC,
+    QQ,
     LOCAL
 }
 
@@ -66,6 +67,11 @@ fun PlaybackSourceBadge(
         verticalAlignment = Alignment.CenterVertically
     ) {
         when (source) {
+            PlaybackSourceType.QQ -> {
+                Icon(painterResource(R.drawable.ic_qq_music), null, Modifier.size(16.dp),
+                    tint = androidx.compose.ui.graphics.Color.Unspecified)
+                Text(stringResource(R.string.qq_source), style = MaterialTheme.typography.labelSmall)
+            }
             PlaybackSourceType.NETEASE -> {
                 Icon(
                     painter = painterResource(id = R.drawable.ic_netease_cloud_music),

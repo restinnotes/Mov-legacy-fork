@@ -150,6 +150,8 @@ private enum class LibraryScrollSource {
 @Composable
 fun LibraryHostScreen(
     onSongClick: (List<SongItem>, Int) -> Unit = { _, _ -> },
+    onSongPlayNext: (SongItem) -> Unit = {},
+    onSongAddToQueueEnd: (SongItem) -> Unit = {},
     onSongClickWithSourceRoute: (List<SongItem>, Int, String?) -> Unit = { songs, index, _ ->
         onSongClick(songs, index)
     },
@@ -441,7 +443,9 @@ fun LibraryHostScreen(
                             qqMusicListState = qqMusicListState,
                             topAppBarState = topAppBarState,
                             offlineMode = offlineMode,
-                            onOfflineSongClick = { songs, index -> onSongClickWithSourceRoute(songs, index, null) },
+                            onSongClick = { songs, index -> onSongClickWithSourceRoute(songs, index, null) },
+                            onSongPlayNext = onSongPlayNext,
+                            onSongAddToQueueEnd = onSongAddToQueueEnd,
                             onOpenOfflineFolder = { folder ->
                                 skipDetailCloseAnimation = false
                                 openLibrarySelectedItem(LibrarySelectedItem.Offline(folder))

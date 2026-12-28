@@ -2,6 +2,7 @@
 
 package moe.ouom.neriplayer.core.player.lifecycle
 
+import moe.ouom.neriplayer.data.sync.webdav.MovPlayback
 import android.app.Application
 import android.content.Context
 import android.media.AudioDeviceCallback
@@ -1365,6 +1366,7 @@ internal fun PlayerManager.initializeImpl(
         sleepTimerManager = createSleepTimerManager()
 
         initialized = true
+        MovPlayback.initialize(app)
         NPLogger.d(
             "NERI-PlayerManager",
             "initialize(): success, cacheSize=$effectiveMaxCacheSize, restoredQueueSize=${currentPlaylist.size}, currentIndex=$currentIndex, currentDevice=${_currentAudioDevice.value?.type}:${_currentAudioDevice.value?.name}"
@@ -3936,6 +3938,7 @@ internal fun PlayerManager.releaseImpl() {
         "release(): begin, currentSong=${_currentSongFlow.value?.name}, queueSize=${currentPlaylist.size}, currentIndex=$currentIndex, isPlaying=${_isPlayingFlow.value}, mediaUrl=${_currentMediaUrl.value}, stack=[${debugStackHint()}]"
     )
     try {
+        MovPlayback.finish(ended = false)
         updateResumePlaybackRequested(false)
         lastAutoTrackAdvanceAtMs = 0L
         cancelPlaybackStartupWatchdog(reason = "release")

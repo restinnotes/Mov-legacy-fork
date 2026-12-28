@@ -11,6 +11,31 @@ class TitleEvidenceGeneralizationTest {
         RecognitionEngine(dict).recognize(PlayableSource("post:part", "post", parent, part,
             uploader = "Toscanini"))
 
+    @Test fun mixedRecordingBoxesKeepSpokenTracksSeparate() {
+        val box = "富特文格勒录音集 卷三 从威尔第到舒伯特 访谈与讲话"
+        val symphony = title("Beethoven: Symphony No. 5 - 1943 / BPO", box)
+        assertEquals(ContentKind.PERFORMANCE, symphony.kind)
+        assertTrue(symphony.performers.any { it.id == "local:furtwangler" })
+        assertEquals(ContentKind.LECTURE, title("Interview with conductor - 1950", box).kind)
+        assertEquals(ContentKind.LECTURE, title("On Weber's opera - 1954", box).kind)
+        assertEquals(ContentKind.PERFORMANCE, title("全曲演示", "勃拉姆斯第一交响曲（附讲解）").kind)
+        assertEquals(ContentKind.LECTURE, title("第一乐章讲解", "勃拉姆斯第一交响曲（附讲解）").kind)
+        assertEquals(ContentKind.LECTURE, title("巴赫音乐理论教程").kind)
+        assertEquals(ContentKind.NON_CLASSICAL, title("贝多芬交响曲", "历届动画短片").kind)
+    }
+
+    @Test fun composerNamesInCreditsAndInTheScoreAreDifferentRoles() {
+        val recital = title("Liszt Hungarian Rhapsody No. 2", "【里赫特】钢琴录音集")
+        assertEquals("local:liszt", recital.composer?.id)
+        assertFalse(recital.performers.any { it.id == "local:liszt" })
+        val study = title("【施纳贝尔得意弟子】Lili Kraus 演奏舒伯特钢琴奏鸣曲")
+        assertFalse(study.performers.any { it.name.contains("Schnabel") })
+        val theme = title("贝多芬 - 迪亚贝利主题变奏曲 Op. 120")
+        assertEquals("wd:Q255", theme.composer?.id)
+        val genuine = title("Rachmaninoff plays Chopin Piano Sonata")
+        assertTrue(genuine.performers.any { it.id == "local:rachmaninoff" })
+    }
+
     @Test fun aRealParentHelpsButUploaderOrAnUnscopedComposerListDoesNot() {
         assertTrue(title("Symphony No. 3").works.isEmpty())
         val sourced = title("Symphony No. 3", "【Pristine】Furtwangler 富特文格勒指挥勃拉姆斯交响曲集 Brahms Symphony")
@@ -22,6 +47,61 @@ class TitleEvidenceGeneralizationTest {
         assertTrue(title("Brahms & Sibelius, Symphony No.3").works.isEmpty())
         assertTrue(title("Piano Sonata No. 31 in C major, Op. 110").works.isEmpty())
         assertTrue(title("Mozart: BWV1052").works.isEmpty())
+    }
+
+    @Test fun composerAndFormMustNotMaskTheWorkOrInventAnEnsemble() {
+        // The full dictionary adds ensemble aliases absent from the bootstrap fixture.
+        val expanded = object : Dictionary by seed {
+            private val names = setOf("贝多芬弦乐四重奏", "贝多芬四重奏", "beethovenquartet", "beethovenstringquartet")
+            override fun possible(key: String) = key in names || seed.possible(key)
+            override fun alias(key: String) =
+                if (key in names) listOf(AliasRef("ensemble", "performer")) else seed.alias(key)
+            override fun performer(id: String) =
+                if (id == "ensemble") Performer(id, "Beethoven Quartet", setOf("ensemble")) else seed.performer(id)
+        }
+        val part = "No.14 in C-sharp Minor, Op.131"
+        for (result in listOf(
+            title(part, "【维格四重奏 | Valois 1973-74】贝多芬弦乐四重奏全集 - Beethoven String Quartets - Quatuor Végh", expanded),
+            title(part, "【维格四重奏】貝多芬弦樂四重奏全集", expanded),
+            title("Végh Quartet – Beethoven String Quartet No. 14, Op. 131", dict = expanded),
+            title("维格四重奏演奏贝多芬四重奏", dict = expanded),
+            title("Végh Quartet – Beethoven Quartet", dict = expanded),
+        )) {
+            assertEquals("wd:Q255", result.composer?.id)
+            assertEquals(listOf("local:vegh-quartet"), result.performers.map { it.id })
+        }
+        val real = title("Beethoven Quartet plays Shostakovich String Quartet No. 8", dict = expanded)
+        assertEquals(listOf("ensemble"), real.performers.map { it.id })
+        val credited = RecognitionEngine(expanded).recognize(
+            PlayableSource("1", "1", "", "Beethoven String Quartet No. 14", artistCredit = "Beethoven Quartet")
+        )
+        assertEquals(listOf("ensemble"), credited.performers.map { it.id })
+    }
+
+    @Test fun multipleWorksCanAgreeOnComposerWithoutChoosingAnEdition() {
+        val expanded = object : Dictionary by seed {
+            override fun possible(key: String) = key == "fixturecollection" || seed.possible(key)
+            override fun alias(key: String) = if (key == "fixturecollection")
+                listOf(AliasRef("edition1", "work"), AliasRef("edition2", "work")) else seed.alias(key)
+            override fun work(id: String) = if (id.startsWith("edition"))
+                Work(id, "Fixture Collection", "local:bach", "keyboard") else seed.work(id)
+        }
+        val recognized = title("Fixture Collection", dict = expanded)
+        assertEquals("local:bach", recognized.composer?.id)
+        assertTrue(recognized.works.isEmpty())
+    }
+
+    @Test fun creditRolesFollowThePrintedWorkAndPerformanceContext() {
+        val liszt = title("李斯特｜旅行岁月 · 瑞士 S. 160｜1923", "【曲谱同步】科尔托全集 德奥作曲家")
+        assertEquals("local:liszt", liszt.composer?.id)
+        assertEquals(listOf("local:cortot"), liszt.performers.map { it.id })
+        val bach = title("Willem Mengelberg- BWV244")
+        assertEquals("local:bach", bach.composer?.id)
+        assertEquals(listOf("local:mengelberg"), bach.performers.map { it.id })
+        assertEquals("local:haydn", title("Haydn Sonata No.50 [Scriabin Museum Live]").composer?.id)
+        assertTrue(title("梅纽因的老师 指挥巴赫 b小调弥撒").performers.isEmpty())
+        assertEquals(listOf("local:gieseking"), title("瓦尔特・吉泽金 演奏 斯克里亚宾前奏曲").performers.map { it.id })
+        assertTrue(title("贝多芬第九交响曲 未注明城市爱乐乐团").performers.isEmpty())
     }
 
     @Test fun cataloguesKeepSubdivisionsAndUncertainty() {

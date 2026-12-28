@@ -64,6 +64,15 @@ import moe.ouom.neriplayer.util.platform.BiliExternalTarget
 import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
 import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 
+internal fun recordBiliVideoBrowse(parent: BiliClient.VideoBasicInfo, cover: String?) {
+    AppContainer.playlistUsageRepo.recordOpen(
+        id = parent.aid, name = parent.title, picUrl = cover ?: parent.coverUrl,
+        trackCount = parent.pages.size,
+        source = moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository.SOURCE_BILI_VIDEO,
+        browseId = parent.bvid
+    )
+}
+
 /** Loads the complete page list independently of which parts happen to be queued. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,9 +107,10 @@ internal fun BiliVideoPartsSheet(
     onDismiss: () -> Unit,
     onPlay: (SongItem) -> Unit,
     snackbarHostState: SnackbarHostState? = null,
-    feedbackScope: CoroutineScope? = null
+    feedbackScope: CoroutineScope? = null,
+    resolvedInfo: BiliClient.VideoBasicInfo? = null,
 ) {
-    var info by remember(bvid) { mutableStateOf<BiliClient.VideoBasicInfo?>(null) }
+    var info by remember(bvid, resolvedInfo) { mutableStateOf(resolvedInfo) }
     var failed by remember(bvid) { mutableStateOf(false) }
     var attempt by remember(bvid) { mutableIntStateOf(0) }
     var query by remember(bvid) { mutableStateOf("") }
@@ -121,7 +131,8 @@ internal fun BiliVideoPartsSheet(
     val current by PlayerManager.currentSongFlow.collectAsStateWithLifecycle()
     val currentCid = current?.takeIf { it.biliBvidOrNull() == bvid }?.biliCidOrNull()
     val listState = rememberLazyListState()
-    LaunchedEffect(bvid, attempt) {
+    LaunchedEffect(bvid, attempt, resolvedInfo) {
+        if (resolvedInfo != null) return@LaunchedEffect
         failed = false
         try {
             info = sharedBiliVideoInfoCache.get(bvid) ?: withContext(Dispatchers.IO) {
@@ -134,11 +145,7 @@ internal fun BiliVideoPartsSheet(
     LaunchedEffect(info?.bvid) {
         val parent = info ?: return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            moe.ouom.neriplayer.core.di.AppContainer.playlistUsageRepo.recordOpen(
-                id = parent.aid, name = parent.title, picUrl = cover ?: parent.coverUrl,
-                trackCount = parent.pages.size, source = moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository.SOURCE_BILI_VIDEO,
-                browseId = parent.bvid
-            )
+            recordBiliVideoBrowse(parent, cover)
         }
     }
     val parts = remember(info, cover) {
@@ -148,7 +155,7 @@ internal fun BiliVideoPartsSheet(
     val rows = remember(parts, pages) {
         parts.mapIndexed { index, song ->
             val page = pages[index]
-            val rawTitle = page.part.ifBlank { song.displayName() }
+            val rawTitle = if (pages.size == 1) song.displayName() else page.part.ifBlank { song.displayName() }
             BiliVideoPartPresentation(
                 pageNumber = page.page.takeIf { it > 0 } ?: index + 1,
                 rawTitle = rawTitle,

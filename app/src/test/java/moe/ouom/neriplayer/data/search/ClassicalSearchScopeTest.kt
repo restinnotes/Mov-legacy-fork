@@ -12,7 +12,7 @@ class ClassicalSearchScopeTest {
     fun aggregateIsListedFirstButDoesNotReplaceStartupPreference() {
         assertEquals(
             listOf(ClassicalDefaultSearchMode.AGGREGATE, ClassicalDefaultSearchMode.BILIBILI,
-                ClassicalDefaultSearchMode.NETEASE, ClassicalDefaultSearchMode.YOUTUBE),
+                ClassicalDefaultSearchMode.NETEASE, ClassicalDefaultSearchMode.QQ, ClassicalDefaultSearchMode.YOUTUBE),
             classicalSearchModeOptions(youtubeAvailable = true)
         )
         assertFalse(ClassicalDefaultSearchMode.YOUTUBE in classicalSearchModeOptions(youtubeAvailable = false))
@@ -20,6 +20,14 @@ class ClassicalSearchScopeTest {
         assertEquals(
             ClassicalDefaultSearchMode.NETEASE,
             normalizeDefaultSearchMode("NETEASE", youtubeAvailable = true)
+        )
+    }
+
+    @Test
+    fun aggregatePickerAndResultsUseAccountOrder() {
+        assertEquals(
+            listOf(BILIBILI, NETEASE, ClassicalAggregateSource.QQ, YOUTUBE),
+            classicalAggregateAvailableSources(youtubeAvailable = true).toList()
         )
     }
 
@@ -42,7 +50,8 @@ class ClassicalSearchScopeTest {
         val saved = decodeClassicalAggregateSources(setOf("BILIBILI", "YOUTUBE"))
         val enabled = classicalAggregateAvailableSources(youtubeAvailable = true)
         assertEquals(setOf(BILIBILI, YOUTUBE), resolveClassicalAggregateSources(saved, enabled))
-        assertEquals(enabled, toggleClassicalAggregateSource(saved, enabled, NETEASE))
+        assertEquals(saved + NETEASE, toggleClassicalAggregateSource(saved, enabled, NETEASE))
+        assertEquals(enabled, toggleClassicalAggregateSource(saved + NETEASE, enabled, ClassicalAggregateSource.QQ))
     }
 
     @Test

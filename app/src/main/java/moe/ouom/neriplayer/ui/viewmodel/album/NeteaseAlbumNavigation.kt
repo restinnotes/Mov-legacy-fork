@@ -4,14 +4,47 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.data.local.media.isLocalSong
+import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.platform.youtube.isYouTubeMusicSong
+import moe.ouom.neriplayer.ui.viewmodel.artist.parseNeteaseArtistsFromSongDetail
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import org.json.JSONObject
 
 internal fun isNeteaseAlbumNavigationSource(song: SongItem): Boolean {
-    return song.channelId.equals("netease", ignoreCase = true) ||
-        song.album.startsWith(PlayerManager.NETEASE_SOURCE_TAG) ||
-        song.mediaUri?.contains("music.163.com", ignoreCase = true) == true
+    val channelId = song.channelId?.trim()
+    val isNeteaseChannel = channelId.equals("netease", ignoreCase = true)
+    if (!channelId.isNullOrBlank() && !isNeteaseChannel) return false
+    if (song.album.startsWith(PlayerManager.BILI_SOURCE_TAG, ignoreCase = true)) return false
+    if (channelId.equals("youtubeMusic", ignoreCase = true) || isYouTubeMusicSong(song)) {
+        return false
+    }
+
+    val isManagedNeteaseDownload = song.id > 0L && listOfNotNull(
+        song.localFileName,
+        song.localFilePath,
+        song.mediaUri
+    ).any { reference ->
+        reference.contains("netease -", ignoreCase = true) ||
+            reference.contains("netease%20-", ignoreCase = true)
+    }
+    if (isNeteaseChannel ||
+        song.album.startsWith(PlayerManager.NETEASE_SOURCE_TAG, ignoreCase = true) ||
+        song.mediaUri?.contains("music.163.com", ignoreCase = true) == true ||
+        isManagedNeteaseDownload
+    ) {
+        return true
+    }
+
+    if (song.isLocalSong()) return false
+    val hasCachedArtists = song.neteaseArtists.orEmpty().any { it.id > 0L && it.name.isNotBlank() }
+    val hasNeteaseCover = listOfNotNull(
+        song.coverUrl,
+        song.originalCoverUrl,
+        song.customCoverUrl
+    ).any { it.contains("music.126.net", ignoreCase = true) }
+    return song.albumId > 0L || hasCachedArtists || hasNeteaseCover
 }
 
 internal fun neteaseAlbumDisplayName(song: SongItem): String {
@@ -48,6 +81,16 @@ internal suspend fun resolveNeteaseAlbum(song: SongItem): AlbumSummary? {
             fallbackName = song.album,
             fallbackCoverUrl = song.coverUrl
         )
+    }
+}
+
+internal suspend fun resolveNeteaseArtistsForNavigation(song: SongItem): List<NeteaseArtistSummary> {
+    val cached = song.neteaseArtists.orEmpty().filter { it.id > 0L && it.name.isNotBlank() }
+    if (cached.isNotEmpty()) return cached.distinctBy { it.id }
+    val songId = resolveNeteaseSongDetailId(song) ?: return emptyList()
+    return withContext(Dispatchers.IO) {
+        val raw = AppContainer.neteaseClient.getSongDetail(listOf(songId))
+        parseNeteaseArtistsFromSongDetail(raw).distinctBy { it.id }
     }
 }
 

@@ -19,7 +19,7 @@ internal object ManagedDownloadDeleteGuard {
     ): Boolean {
         val normalizedReference = reference.takeIf(String::isNotBlank) ?: return false
         val isTrusted = normalizedReference in trustedReferences
-        if (normalizedReference.startsWith("/")) {
+        if (normalizedReference.startsWith("/") || File(normalizedReference).isAbsolute) {
             val underRoot = managedFileRoots.any { rootPath ->
                 isFileReferenceUnderManagedRoot(normalizedReference, rootPath)
             }

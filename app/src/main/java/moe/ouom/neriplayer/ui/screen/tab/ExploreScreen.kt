@@ -23,6 +23,7 @@ package moe.ouom.neriplayer.ui.screen.tab
  * Created: 2025/8/8
  */
 
+import moe.ouom.neriplayer.core.api.bili.pageTitle
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingArtwork
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingContent
 import android.app.Application
@@ -75,6 +76,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -89,6 +91,7 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Clear
@@ -102,7 +105,9 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -221,15 +226,27 @@ import moe.ouom.neriplayer.ui.component.playlist.showPlaylistBatchExportCreatedR
 import moe.ouom.neriplayer.ui.component.sheet.bottomSheetScrollGuard
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
 import moe.ouom.neriplayer.util.platform.BiliExternalTarget
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
 import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.viewmodel.tab.ExploreSearchResult
 import moe.ouom.neriplayer.ui.viewmodel.tab.ExploreUiState
+import moe.ouom.neriplayer.ui.viewmodel.tab.visibleSearchExpansions
 import moe.ouom.neriplayer.ui.viewmodel.tab.ExploreViewModel
+import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.BiliPlaylist
+import moe.ouom.neriplayer.ui.viewmodel.album.isNeteaseAlbumNavigationSource
+import moe.ouom.neriplayer.ui.viewmodel.album.neteaseAlbumDisplayName
+import moe.ouom.neriplayer.ui.viewmodel.album.resolveNeteaseAlbum
+import moe.ouom.neriplayer.ui.viewmodel.album.resolveNeteaseArtistsForNavigation
+import moe.ouom.neriplayer.ui.screen.NeteaseArtistPickerSheet
+import moe.ouom.neriplayer.ui.screen.isNeteaseArtistNavigationSource
 import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseExploreSearchType
 import moe.ouom.neriplayer.ui.viewmodel.tab.NeteasePodcastSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseEpisodeSummary
@@ -270,30 +287,30 @@ internal fun exploreSearchSourceDisplayOrder(
         return if (youtubeEnabled) {
             listOf(
                 SearchSource.BILIBILI,
-                SearchSource.NETEASE,
+                SearchSource.NETEASE, SearchSource.QQ,
                 SearchSource.YOUTUBE_MUSIC,
                 SearchSource.LINK_RECOGNITION
             )
         } else {
             listOf(
                 SearchSource.BILIBILI,
-                SearchSource.NETEASE,
+                SearchSource.NETEASE, SearchSource.QQ,
                 SearchSource.LINK_RECOGNITION
             )
         }
     }
     return if (!youtubeEnabled) {
-        listOf(SearchSource.NETEASE, SearchSource.BILIBILI, SearchSource.LINK_RECOGNITION)
+        listOf(SearchSource.NETEASE, SearchSource.QQ, SearchSource.BILIBILI, SearchSource.LINK_RECOGNITION)
     } else if (isInternational) {
         listOf(
             SearchSource.YOUTUBE_MUSIC,
-            SearchSource.NETEASE,
+            SearchSource.NETEASE, SearchSource.QQ,
             SearchSource.BILIBILI,
             SearchSource.LINK_RECOGNITION
         )
     } else {
         listOf(
-            SearchSource.NETEASE,
+            SearchSource.NETEASE, SearchSource.QQ,
             SearchSource.BILIBILI,
             SearchSource.YOUTUBE_MUSIC,
             SearchSource.LINK_RECOGNITION
@@ -351,6 +368,7 @@ internal fun exploreSearchResultsBottomPadding(miniPlayerHeight: Dp): Dp =
 private fun searchSourceLabel(source: SearchSource): String {
     return when (source) {
         SearchSource.YOUTUBE_MUSIC -> stringResource(R.string.explore_tab_youtube)
+        SearchSource.QQ -> stringResource(R.string.qq_source)
         SearchSource.NETEASE -> stringResource(R.string.platform_netease_short)
         SearchSource.BILIBILI -> stringResource(R.string.platform_bilibili)
         SearchSource.LINK_RECOGNITION -> stringResource(R.string.explore_tab_links)
@@ -361,6 +379,7 @@ private fun searchSourceLabel(source: SearchSource): String {
 internal fun neteaseSearchTypeLabel(type: NeteaseExploreSearchType): String {
     return when (type) {
         NeteaseExploreSearchType.SONG -> stringResource(R.string.explore_search_type_song)
+        NeteaseExploreSearchType.ALBUM -> stringResource(R.string.library_netease_tab_albums)
         NeteaseExploreSearchType.PLAYLIST -> stringResource(R.string.explore_search_type_playlist)
         NeteaseExploreSearchType.ARTIST -> stringResource(R.string.explore_search_type_artist)
         NeteaseExploreSearchType.PODCAST -> stringResource(R.string.explore_search_type_podcast)
@@ -371,6 +390,7 @@ internal fun neteaseSearchTypeLabel(type: NeteaseExploreSearchType): String {
 private fun neteaseSearchTypeIcon(type: NeteaseExploreSearchType): ImageVector {
     return when (type) {
         NeteaseExploreSearchType.SONG -> Icons.Outlined.MusicNote
+        NeteaseExploreSearchType.ALBUM -> Icons.Filled.Album
         NeteaseExploreSearchType.PLAYLIST -> Icons.AutoMirrored.Outlined.QueueMusic
         NeteaseExploreSearchType.ARTIST -> Icons.Filled.AccountCircle
         NeteaseExploreSearchType.PODCAST -> Icons.AutoMirrored.Outlined.QueueMusic
@@ -414,6 +434,7 @@ internal fun ExploreScreen(
     onBiliPlaylistClick: (BiliPlaylist) -> Unit = {},
     onYouTubeMusicPlaylistClick: (YouTubeMusicPlaylist) -> Unit = {},
     onYouTubeCreatorClick: (YouTubeMusicCreatorSummary) -> Unit = {},
+    onNeteaseAlbumClick: (AlbumSummary) -> Unit = {},
     onNeteaseArtistClick: (NeteaseArtistSummary) -> Unit = {},
     onSongClick: (List<SongItem>, Int) -> Unit = { _, _ -> },
     onSongPlayPreservingQueue: (SongItem) -> Unit = {},
@@ -438,6 +459,7 @@ internal fun ExploreScreen(
     val classicalLinkMode = classical && ui.selectedSearchSource == SearchSource.LINK_RECOGNITION
     var linkQuery by rememberSaveable { mutableStateOf("") }
     var showClassicalScope by rememberSaveable { mutableStateOf(false) }
+    var exploreArtistPickerCandidates by remember { mutableStateOf<List<NeteaseArtistSummary>>(emptyList()) }
     val activeQuery = if (classicalLinkMode) linkQuery else searchQuery
     fun changeActiveQuery(query: String) {
         if (classicalLinkMode) linkQuery = query else onSearchQueryChange(query)
@@ -1133,6 +1155,29 @@ internal fun ExploreScreen(
                                 showClassicalScope = true
                             }
                         )
+                        val expansions = ui.visibleSearchExpansions(activeQuery)
+                        if (expansions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    stringResource(R.string.classical_search_expanded),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                androidx.compose.runtime.key(ui.searchKeyword, ui.aggregate.keyword) {
+                                    Text(
+                                        expansions.joinToString("  ·  "),
+                                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     OutlinedTextField(
@@ -1310,7 +1355,21 @@ internal fun ExploreScreen(
                     }
                 }
 
-            if (classical && activeQuery.isBlank() && !classicalLinkMode) {
+            if (ui.selectedSearchSource == SearchSource.QQ && !ui.aggregateEnabled) {
+                QqBrowser(
+                    query = ui.searchKeyword, bottom = exploreSearchResultsBottomPadding(miniPlayerHeight),
+                    modifier = Modifier.weight(1f).fillMaxWidth().then(classicalSwipeModifier),
+                    onPlay = onSongClick, onNext = onSongPlayNext, onQueue = onSongAddToQueueEnd,
+                    favoriteKeys = favoriteSongKeys, ready = localPlaylistsReady,
+                    onFavorite = { song ->
+                        scope.launchLocalPlaylistMutation("toggleFavoriteFromQQ") {
+                            if (FavoritesPlaylist.firstOrNull(repo.playlists.value, context)?.songs?.any { it.sameIdentityAs(song) } == true)
+                                repo.removeFromFavorites(song)
+                            else repo.addToFavorites(song)
+                        }
+                    }
+                )
+            } else if (classical && activeQuery.isBlank() && !classicalLinkMode) {
                 val listModifier = Modifier.weight(1f).fillMaxWidth().then(classicalSwipeModifier)
                 ClassicalExploreDiscoveryPanel(
                     offline = offlineMode,
@@ -1335,6 +1394,44 @@ internal fun ExploreScreen(
                     onSongTap = handleSearchSongClick,
                     onPlaySong = ::playSearchResultNow,
                     onYouTubeCreatorClick = onYouTubeCreatorClick,
+                    onViewNeteaseAlbum = { song ->
+                        scope.launch {
+                            val album = try {
+                                resolveNeteaseAlbum(song)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                NPLogger.e("ExploreScreen", "解析网易云专辑失败", e)
+                                null
+                            }
+                            if (album != null) {
+                                onNeteaseAlbumClick(album)
+                            } else {
+                                snackbarHostState.showNeriSnackbar(
+                                    composeResources.getString(R.string.music_get_detail_failed)
+                                )
+                            }
+                        }
+                    },
+                    onViewNeteaseArtist = { song ->
+                        scope.launch {
+                            val artists = try {
+                                resolveNeteaseArtistsForNavigation(song)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                NPLogger.e("ExploreScreen", "解析网易云歌手失败", e)
+                                emptyList()
+                            }
+                            when (artists.size) {
+                                0 -> snackbarHostState.showNeriSnackbar(
+                                    composeResources.getString(R.string.artist_not_available)
+                                )
+                                1 -> onNeteaseArtistClick(artists.first())
+                                else -> exploreArtistPickerCandidates = artists
+                            }
+                        }
+                    },
                     modifier = listModifier,
                     selectionMode = searchSelectionMode,
                     selectedKeys = selectedSearchSongKeys,
@@ -1434,6 +1531,48 @@ internal fun ExploreScreen(
                                                 onPlayNow = { playSearchResultNow(song) },
                                                 onPlayNext = { onSongPlayNext(song) },
                                                 onAddToQueueEnd = { onSongAddToQueueEnd(song) },
+                                                onViewNeteaseAlbum = if (isNeteaseAlbumNavigationSource(song)) {
+                                                    {
+                                                        scope.launch {
+                                                            val album = try {
+                                                                resolveNeteaseAlbum(song)
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (e: Exception) {
+                                                                NPLogger.e("ExploreScreen", "解析网易云专辑失败", e)
+                                                                null
+                                                            }
+                                                            if (album != null) {
+                                                                onNeteaseAlbumClick(album)
+                                                            } else {
+                                                                snackbarHostState.showNeriSnackbar(
+                                                                    composeResources.getString(R.string.music_get_detail_failed)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                } else null,
+                                                onViewNeteaseArtist = if (isNeteaseArtistNavigationSource(song)) {
+                                                    {
+                                                        scope.launch {
+                                                            val artists = try {
+                                                                resolveNeteaseArtistsForNavigation(song)
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (e: Exception) {
+                                                                NPLogger.e("ExploreScreen", "解析网易云歌手失败", e)
+                                                                emptyList()
+                                                            }
+                                                            when (artists.size) {
+                                                                0 -> snackbarHostState.showNeriSnackbar(
+                                                                    composeResources.getString(R.string.artist_not_available)
+                                                                )
+                                                                1 -> onNeteaseArtistClick(artists.first())
+                                                                else -> exploreArtistPickerCandidates = artists
+                                                            }
+                                                        }
+                                                    }
+                                                } else null,
                                                 onDownload = {
                                                     GlobalDownloadManager.startDownload(context, song)
                                                     scope.launch {
@@ -1463,6 +1602,11 @@ internal fun ExploreScreen(
                                                     }
                                                 }
                                             )
+                                        }
+                                        is ExploreSearchResult.Album -> {
+                                            NeteaseAlbumSearchRow(item, offlineMode) {
+                                                onNeteaseAlbumClick(item.album)
+                                            }
                                         }
                                         is ExploreSearchResult.Playlist -> {
                                             NeteasePlaylistSearchRow(
@@ -1661,6 +1805,7 @@ internal fun ExploreScreen(
                                 gridState = youtubeGridState
                             )
                         }
+                        SearchSource.QQ -> Unit
                         SearchSource.LINK_RECOGNITION -> {
                             if (classical) {
                                 ClassicalSearchFeedback(stringResource(R.string.explore_link_recognition_placeholder))
@@ -1851,7 +1996,7 @@ internal fun ExploreScreen(
                                 modifier = Modifier.width(48.dp)
                             )
                             Text(
-                                text = page.part,
+                                text = currentPartsInfo.pageTitle(page),
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.weight(1f)
                             )
@@ -2002,6 +2147,17 @@ internal fun ExploreScreen(
                 }
             }
         }
+    }
+
+    if (exploreArtistPickerCandidates.isNotEmpty()) {
+        NeteaseArtistPickerSheet(
+            artists = exploreArtistPickerCandidates,
+            onDismiss = { exploreArtistPickerCandidates = emptyList() },
+            onSelect = { artist ->
+                exploreArtistPickerCandidates = emptyList()
+                onNeteaseArtistClick(artist)
+            }
+        )
     }
 
     if (showSearchExportSheet) {
@@ -2872,6 +3028,28 @@ private fun YouTubePlaylistSearchRow(
 }
 
 @Composable
+private fun NeteaseAlbumSearchRow(
+    item: ExploreSearchResult.Album,
+    offlineMode: Boolean,
+    onClick: () -> Unit
+) {
+    val album = item.album
+    LinkedCollectionRow(
+        title = album.name,
+        subtitle = listOfNotNull(
+            item.year?.toString(),
+            pluralStringResource(R.plurals.count_songs_format, album.size, album.size).takeIf { album.size > 0 },
+            item.artists.takeIf { it.isNotBlank() }
+        ).joinToString(" · "),
+        coverUrl = album.picUrl,
+        offlineMode = offlineMode,
+        source = MovRecordingSource.NETEASE,
+        fallbackIcon = { Icon(Icons.Filled.Album, contentDescription = null) },
+        onClick = onClick
+    )
+}
+
+@Composable
 private fun NeteaseArtistSearchRow(
     result: NeteaseSearchArtistResult,
     offlineMode: Boolean,
@@ -3134,6 +3312,8 @@ internal fun SongRow(
     onAddToQueueEnd: () -> Unit,
     onDownload: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onViewNeteaseAlbum: (() -> Unit)? = null,
+    onViewNeteaseArtist: (() -> Unit)? = null,
     classicalResult: Boolean = false,
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -3227,7 +3407,15 @@ internal fun SongRow(
                         showMoreMenu = false
                     }
                 )
-                DropdownMenuItem(
+                if (song.channelId.equals("qq", true)) {
+                    QqSongActions(
+                        song = song,
+                        onDownload = {
+                            context.performHapticFeedback()
+                            onDownload()
+                        }
+                    ) { showMoreMenu = false }
+                } else DropdownMenuItem(
                     text = { Text(stringResource(R.string.download_to_local)) },
                     leadingIcon = {
                         Icon(
@@ -3241,6 +3429,56 @@ internal fun SongRow(
                         showMoreMenu = false
                     }
                 )
+                if (onViewNeteaseAlbum != null) {
+                    val albumName = neteaseAlbumDisplayName(song)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (albumName.isNotBlank()) {
+                                    stringResource(R.string.music_view_album, albumName)
+                                } else {
+                                    stringResource(R.string.music_view_album_generic)
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.LibraryMusic,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            context.performHapticFeedback()
+                            showMoreMenu = false
+                            onViewNeteaseAlbum()
+                        }
+                    )
+                }
+                if (onViewNeteaseArtist != null) {
+                    val artistName = song.displayArtist().trim()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (artistName.isNotBlank()) {
+                                    stringResource(R.string.music_view_artist, artistName)
+                                } else {
+                                    stringResource(R.string.music_view_artist_generic)
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Person,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            context.performHapticFeedback()
+                            showMoreMenu = false
+                            onViewNeteaseArtist()
+                        }
+                    )
+                }
                 val biliTarget = remember(song) { BiliExternalTarget.fromSong(song) }
                 if (biliTarget != null) {
                     val biliExternalApp = rememberBiliExternalAppPreference()
@@ -3259,6 +3497,26 @@ internal fun SongRow(
                                 context = context,
                                 target = biliTarget,
                                 preference = biliExternalApp
+                            )
+                        }
+                    )
+                }
+                val youtubeTarget = remember(song) { YouTubeExternalTarget.fromSong(song) }
+                if (youtubeTarget != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            context.performHapticFeedback()
+                            showMoreMenu = false
+                            YouTubeExternalNavigator.open(
+                                context = context,
+                                target = youtubeTarget
                             )
                         }
                     )
@@ -3351,7 +3609,17 @@ internal fun SongRow(
         }
 
         Column(Modifier.weight(1f)) {
-            SearchResultTitle(text = song.displayName())
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    SearchResultTitle(text = song.displayName())
+                }
+                song.neteaseAccessTag()?.let { tag ->
+                    NeteaseVipBadge(tag = tag)
+                }
+            }
             Text(
                 text = listOfNotNull(
                     song.displayArtist().takeIf { it.isNotBlank() },

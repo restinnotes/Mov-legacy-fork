@@ -39,6 +39,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.R
+import moe.ouom.neriplayer.core.api.qq.QqMusic
+import moe.ouom.neriplayer.core.api.qq.QqKind
 import moe.ouom.neriplayer.core.api.bili.BiliClient
 import moe.ouom.neriplayer.core.api.bili.buildBiliPartSong
 import moe.ouom.neriplayer.core.api.bili.buildBiliSongAlbum
@@ -144,6 +146,10 @@ sealed class ExploreSearchResult {
         ).joinToString("|")
     }
 
+    data class Album(val album: AlbumSummary, val artists: String, val year: Int?) : ExploreSearchResult() {
+        override val stableKey: String = "netease|album|${album.id}"
+    }
+
     data class Playlist(val playlist: PlaylistSummary) : ExploreSearchResult() {
         override val stableKey: String = "netease|playlist|${playlist.id}"
     }
@@ -196,6 +202,7 @@ data class ExploreUiState(
     val searchPage: Int = 0,
     val searchKeyword: String = "",
     val searchDisplayQuery: String = "",
+    val expandedQueries: List<String> = emptyList(),
     val selectedSearchSource: SearchSource = SearchSource.NETEASE,
     val selectedNeteaseSearchType: NeteaseExploreSearchType = NeteaseExploreSearchType.SONG,
     val selectedYouTubeMusicSearchType: YouTubeExploreSearchType = YouTubeExploreSearchType.ALL,
@@ -360,7 +367,8 @@ internal fun shouldLoadExploreSearchMore(
 private data class ExploreSearchFetchResult(
     val items: List<ExploreSearchResult>,
     val page: Int,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val expandedQueries: List<String> = emptyList()
 ) {
     val songs: List<SongItem> = searchSongItems(items)
 }
@@ -664,6 +672,8 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             "search start: source=$source, request=$requestVersion, keyword=$apiKeyword, display=$matchQuery"
         )
         when (source) {
+            // QQ albums and playlists use the same debounced query in QqBrowser.
+            SearchSource.QQ -> updateSearchStateIfCurrent(requestVersion, source) { it.copy(searching = false) }
             SearchSource.NETEASE -> searchNetease(apiKeyword, matchQuery, requestVersion)
             SearchSource.BILIBILI -> searchBilibili(apiKeyword, matchQuery, requestVersion)
             SearchSource.YOUTUBE_MUSIC -> searchYouTubeMusic(apiKeyword, matchQuery, requestVersion)
@@ -719,6 +729,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                         page = nextPage
                     )
                     SearchSource.YOUTUBE_MUSIC,
+                    SearchSource.QQ,
                     SearchSource.LINK_RECOGNITION -> return@launch
                 }
                 if (!isSearchRequestCurrent(requestVersion, source)) return@launch
@@ -775,6 +786,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                         searchLoadMoreError = null,
                         searchResults = result.songs,
                         searchItems = result.items,
+                        expandedQueries = result.expandedQueries,
                         searchPage = result.page,
                         searchHasMore = result.hasMore
                     )
@@ -843,6 +855,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
         val primary = fetchBilibiliSearchPageSingle(queries[0], queries[0], page = 1)
         val lists = mutableListOf(primary.items)
+        val completed = mutableListOf<String>()
         for (i in 1 until queries.size.coerceAtMost(3)) {
             delay(260)
             val extra = try {
@@ -853,10 +866,11 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 NPLogger.w(TAG, "Expanded Bilibili search skipped for '${queries[i]}': ${e.message}")
                 break
             }
+            completed += queries[i]
             if (extra.isNotEmpty()) lists += extra
         }
         val merged = if (lists.size == 1) primary.items else mergeClassicalVariantResults(lists, plan)
-        return primary.copy(items = merged)
+        return primary.copy(items = merged, expandedQueries = completed)
     }
 
     private fun searchAggregate(keyword: String, matchQuery: String, requestVersion: Long) {
@@ -908,22 +922,22 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 page = page,
                 fetchBilibili = { fetchBilibiliSearchPage(keyword, matchQuery, it, precomputedPlan) },
                 fetchYouTube = {
-                    ExploreSearchFetchResult(
-                        items = fetchYouTubeSearchItems(
-                            keyword = keyword,
-                            matchQuery = matchQuery,
-                            searchType = YouTubeExploreSearchType.ALL,
-                            precomputedPlan = precomputedPlan,
-                        ),
-                        page = it,
-                        hasMore = false
+                    fetchYouTubeSearchItems(
+                        keyword = keyword,
+                        matchQuery = matchQuery,
+                        searchType = YouTubeExploreSearchType.ALL,
+                        precomputedPlan = precomputedPlan,
                     )
                 },
                 // Same anonymous-capable search and real provider errors as the single-source tab.
+                fetchQq = {
+                    val result = QqMusic.browse(QqKind.SONG, keyword, it)
+                    ExploreSearchFetchResult(result.tracks.map { track -> ExploreSearchResult.Song(track.song) }, it, result.more)
+                },
                 fetchNetease = { fetchNeteaseSearchPage(keyword, matchQuery, it, NeteaseExploreSearchType.SONG, precomputedPlan) }
             )
             updateAggregateProvider(requestVersion, source) {
-                it.acceptPage(page, result.items, result.hasMore)
+                it.acceptPage(page, result.items, result.hasMore, result.expandedQueries)
             }
         } catch (e: CancellationException) {
             throw e
@@ -932,6 +946,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             val searchSource = when (source) {
                 ClassicalAggregateSource.BILIBILI -> SearchSource.BILIBILI
                 ClassicalAggregateSource.YOUTUBE -> SearchSource.YOUTUBE_MUSIC
+                ClassicalAggregateSource.QQ -> SearchSource.QQ
                 ClassicalAggregateSource.NETEASE -> SearchSource.NETEASE
             }
             updateAggregateProvider(requestVersion, source) {
@@ -965,6 +980,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             searchLoadMoreError = null,
             searchPage = 0,
             searchKeyword = keyword,
+            expandedQueries = emptyList(),
             searchDisplayQuery = displayQuery
         )
         return requestVersion
@@ -1104,6 +1120,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                         searchLoadMoreError = null,
                         searchResults = result.songs,
                         searchItems = result.items,
+                        expandedQueries = result.expandedQueries,
                         searchPage = result.page,
                         searchHasMore = result.hasMore
                     )
@@ -1623,7 +1640,8 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         return ExploreSearchFetchResult(
             items = merged,
             page = 1,
-            hasMore = succeeded.first().hasMore
+            hasMore = succeeded.first().hasMore,
+            expandedQueries = queries.filterIndexed { i, _ -> outcomes[i].isSuccess }
         )
     }
 
@@ -1742,14 +1760,17 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         matchQuery: String,
         searchType: YouTubeExploreSearchType = _uiState.value.selectedYouTubeMusicSearchType,
         precomputedPlan: ClassicalSearchPlan? = null,
-    ): List<ExploreSearchResult> {
+    ): ExploreSearchFetchResult {
+        suspend fun single() = ExploreSearchFetchResult(
+            fetchYouTubeSearchItemsSingle(keyword, matchQuery, searchType), page = 1, hasMore = false
+        )
         if (!ClassicalLowPower.enabled || searchType == YouTubeExploreSearchType.CREATOR) {
-            return fetchYouTubeSearchItemsSingle(keyword, matchQuery, searchType)
+            return single()
         }
         val plan = precomputedPlan ?: ClassicalCatalog.buildSearchPlan(app, keyword)
         val queries = plan.queriesFor(ClassicalSearchPlatform.YOUTUBE)
         if (!plan.isClassical || queries.size <= 1) {
-            return fetchYouTubeSearchItemsSingle(keyword, matchQuery, searchType)
+            return single()
         }
         val outcomes = supervisorScope {
             queries.map { q ->
@@ -1769,7 +1790,12 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             throw outcomes.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("YouTube search failed")
         }
-        return if (succeeded.size == 1) succeeded.first() else mergeClassicalVariantResults(succeeded, plan)
+        return ExploreSearchFetchResult(
+            items = if (succeeded.size == 1) succeeded.first() else mergeClassicalVariantResults(succeeded, plan),
+            page = 1,
+            hasMore = false,
+            expandedQueries = queries.filterIndexed { i, _ -> outcomes[i].isSuccess }
+        )
     }
 
     private fun searchYouTubeMusic(keyword: String, matchQuery: String, requestVersion: Long) {
@@ -1777,7 +1803,8 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         val searchType = _uiState.value.selectedYouTubeMusicSearchType
         searchJob = viewModelScope.launch {
             try {
-                val items = fetchYouTubeSearchItems(keyword, matchQuery)
+                val result = fetchYouTubeSearchItems(keyword, matchQuery)
+                val items = result.items
                 if (!isSearchRequestCurrent(requestVersion, SearchSource.YOUTUBE_MUSIC)) return@launch
                 NPLogger.d(
                     TAG,
@@ -1790,6 +1817,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                         searchLoadMoreError = null,
                         searchResults = searchSongItems(items),
                         searchItems = items,
+                        expandedQueries = result.expandedQueries,
                         searchPage = 1,
                         searchHasMore = false
                     )
@@ -1890,6 +1918,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     private fun searchErrorMessage(source: SearchSource, error: Exception): String {
         val fallback = error.message ?: app.getString(R.string.github_sync_failed_message)
         return when (source) {
+            SearchSource.QQ -> app.getString(R.string.qq_error)
             SearchSource.NETEASE -> app.getString(
                 R.string.error_netease_search,
                 neteaseSearchFailureReason(error) { resId, args -> app.getString(resId, *args) }

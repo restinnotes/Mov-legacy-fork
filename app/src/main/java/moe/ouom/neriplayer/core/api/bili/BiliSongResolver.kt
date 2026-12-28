@@ -90,6 +90,13 @@ internal fun SongItem.biliVideoTitleOrNull(): String? {
         ?.takeIf { it.isNotEmpty() }
 }
 
+// A single page's "part" may just be the uploader's local filename.
+internal fun biliPageTitle(videoTitle: String, part: String, pageCount: Int): String =
+    if (pageCount == 1 && videoTitle.isNotBlank()) videoTitle else part.ifBlank { videoTitle }
+
+internal fun BiliClient.VideoBasicInfo.pageTitle(page: BiliClient.VideoPage?): String =
+    biliPageTitle(title, page?.part.orEmpty(), pages.size)
+
 fun buildBiliPartSong(
     page: BiliClient.VideoPage,
     basicInfo: BiliClient.VideoBasicInfo,
@@ -97,7 +104,7 @@ fun buildBiliPartSong(
     videoTitle: String? = null
 ): SongItem {
     return buildBiliPartSong(page, basicInfo.aid, basicInfo.bvid, videoTitle ?: basicInfo.title,
-        basicInfo.ownerName, coverUrl)
+        basicInfo.ownerName, coverUrl, pageCount = basicInfo.pages.size)
 }
 
 internal fun buildBiliPartSong(
@@ -107,12 +114,13 @@ internal fun buildBiliPartSong(
     videoTitle: String,
     ownerName: String,
     coverUrl: String,
+    pageCount: Int,
     preserveFullTitle: Boolean = false,
 ): SongItem {
     val (title, artist) = parseBiliPartMetadata(
-        page.part,
+        biliPageTitle(videoTitle, page.part, pageCount),
         ownerName,
-        preserveFullClassicalTitle = preserveFullTitle,
+        preserveFullClassicalTitle = preserveFullTitle || pageCount == 1,
     )
     return SongItem(
         id = aid,

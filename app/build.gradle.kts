@@ -148,6 +148,10 @@ android {
     }
 
     sourceSets {
+        getByName("main") {
+            assets.directories.add("../website/help")
+            assets.directories.add("../desktop/src-tauri/radar")
+        }
         getByName("androidTest") {
             assets.directories.add("schemas")
         }

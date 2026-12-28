@@ -9,7 +9,7 @@
     <string name="disclaimer_summary_data_title">Data stays on your device by default</string>
     <string name="disclaimer_summary_data_body">Settings, history, download records, and local diagnostics stay on-device and are not used for advertising or profiling.</string>
     <string name="disclaimer_summary_sync_title">Sync is your choice</string>
-    <string name="disclaimer_summary_sync_body">Selected data is sent only after you enable GitHub, WebDAV, or a self-hosted service.</string>
+    <string name="disclaimer_summary_sync_body">Signing in to Mov. starts automatic sync of playlists, recent plays, and listening statistics. You can also configure GitHub or WebDAV.</string>
     <string name="disclaimer_show_details">Read full details</string>
     <string name="disclaimer_hide_details">Hide full details</string>
     <string name="disclaimer_section1_title">App and content scope</string>
@@ -143,7 +143,7 @@
     <string name="onboarding_learning_download_desc">Manage download tasks, file locations, and local imports in settings. Permissions are requested only when needed.</string>
     <string name="onboarding_learning_backup_title">Backup and restore</string>
     <string name="onboarding_learning_backup_desc">Configure GitHub and WebDAV separately. Their automatic sync switches are independent.</string>
-    <string name="onboarding_learning_listen_together_title">Listen Together</string>
+    <string name="onboarding_learning_listen_together_title">Listen Together (Experimental)</string>
     <string name="onboarding_learning_listen_together_desc">Create a room from playback or settings to share tracks, progress, and playback modes with friends.</string>
     <string name="onboarding_learning_queue_title">Playback queue</string>
     <string name="onboarding_learning_queue_desc">Open the queue from Now Playing to inspect tracks, drag to reorder, and use playback modes or the sleep timer.</string>

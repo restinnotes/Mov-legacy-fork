@@ -7,7 +7,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -20,11 +23,25 @@ import moe.ouom.neriplayer.core.api.bili.BiliFeedVideo
 import moe.ouom.neriplayer.core.api.bili.BiliFollow
 import moe.ouom.neriplayer.core.api.bili.BiliLoginRequired
 import moe.ouom.neriplayer.core.api.bili.BiliPost
+import moe.ouom.neriplayer.core.api.bili.BiliRadarSession
+import moe.ouom.neriplayer.core.api.bili.RadarHistorySignal
+import moe.ouom.neriplayer.core.api.bili.extractRadarSeedBvids
+import moe.ouom.neriplayer.core.api.bili.radarPattern
+import moe.ouom.neriplayer.core.api.bili.rankRadarVideos
 import moe.ouom.neriplayer.core.api.bili.BiliVideoPartition
+import moe.ouom.neriplayer.data.history.PlayHistoryRepository
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.logging.NPLogger
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class ClassicalRadar(
+    val videos: List<UploaderVideo> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val expired: Boolean = false,
+    val emptyBatch: Boolean = false,
+)
 
 internal data class MusicUpdates(
     val account: Long = 0L,
@@ -156,6 +173,112 @@ internal class MusicUpdatesViewModel(application: Application) : AndroidViewMode
     private val mutable = MutableStateFlow(MusicUpdates())
     val state = mutable.asStateFlow()
 
+    private val pattern by lazy {
+        application.assets.open("bili_classical_patterns.txt").bufferedReader().use { radarPattern(it.readText()) }
+    }
+    private val exclusionPattern by lazy {
+        runCatching {
+            application.assets.open("bili_radar_exclusions.txt").bufferedReader().use { radarPattern(it.readText()) }
+        }.getOrNull()
+    }
+    private val historyRepo by lazy { PlayHistoryRepository.getInstance(application) }
+    private var radarSession = BiliRadarSession()
+    private var radarVerifiedAccount = false
+    private var radarSeedCursor = 0
+    private var radarJob: Job? = null
+    private val radarState = MutableStateFlow(ClassicalRadar())
+    val radar = radarState.asStateFlow()
+
+    private var offline = false
+
+    fun refreshRadar() {
+        if (offline || radarJob?.isActive == true) return
+        val accountMid = mutable.value.account
+        if (accountMid <= 0L) {
+            radarState.value = ClassicalRadar(expired = true)
+            return
+        }
+        val session = radarSession
+        val previous = radarState.value.videos
+        radarState.value = ClassicalRadar(previous, loading = true)
+        radarJob = viewModelScope.launch {
+            try {
+                val historySignals = historyRepo.historyFlow.value.map { entry ->
+                    RadarHistorySignal(
+                        bvid = entry.audioId?.takeIf { it.startsWith("BV") },
+                        title = entry.customName ?: entry.name,
+                        artist = entry.customArtist ?: entry.artist,
+                        album = entry.album,
+                    )
+                }
+                val allSeeds = extractRadarSeedBvids(historySignals, limit = 16)
+                val pageSeeds = if (allSeeds.isNotEmpty()) {
+                    val picked = List(minOf(2, allSeeds.size)) { i ->
+                        allSeeds[(radarSeedCursor + i) % allSeeds.size]
+                    }
+                    radarSeedCursor = (radarSeedCursor + picked.size) % allSeeds.size
+                    picked
+                } else {
+                    emptyList()
+                }
+                var pageCalls = 0
+                val videos = withContext(Dispatchers.IO) {
+                    if (!radarVerifiedAccount) {
+                        val valid = client.validateLoginSession(expectedMid = accountMid)
+                        if (valid == false) throw BiliLoginRequired()
+                        if (valid == true) radarVerifiedAccount = true
+                    }
+                    session.scan { page ->
+                        val isFirstCall = pageCalls == 0
+                        pageCalls += 1
+                        val merged = LinkedHashMap<String, UploaderVideo>()
+                        var homeError: Exception? = null
+                        try {
+                            client.getClassicalRadarPage(page, pattern, exclusionPattern).forEach {
+                                merged.putIfAbsent(it.bvid, it)
+                            }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (login: BiliLoginRequired) {
+                            throw login
+                        } catch (err: Exception) {
+                            homeError = err
+                        }
+                        if (isFirstCall && pageSeeds.isNotEmpty()) {
+                            for (seed in pageSeeds) {
+                                try {
+                                    client.getClassicalRadarRelated(seed, pattern, exclusionPattern).forEach {
+                                        merged.putIfAbsent(it.bvid, it)
+                                    }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (login: BiliLoginRequired) {
+                                    throw login
+                                } catch (_: Exception) {
+                                    // Keep home feed results if a related seed fails.
+                                }
+                            }
+                        }
+                        if (merged.isEmpty() && homeError != null) throw homeError
+                        merged.values.toList()
+                    }
+                }
+                ensureActive()
+                val ranked = rankRadarVideos(videos, historySignals)
+                radarState.value = ClassicalRadar(ranked.ifEmpty { previous }, emptyBatch = ranked.isEmpty())
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: BiliLoginRequired) {
+                ensureActive()
+                radarVerifiedAccount = false
+                radarState.value = ClassicalRadar(expired = true)
+            } catch (_: Exception) {
+                ensureActive()
+                radarState.value = ClassicalRadar(previous, failed = true)
+            }
+        }
+    }
+
     private var refreshJob: Job? = null
     private var loadMoreVideosJob: Job? = null
     private var postsJob: Job? = null
@@ -178,8 +301,15 @@ internal class MusicUpdatesViewModel(application: Application) : AndroidViewMode
         loadPartitionCache()
     }
 
-    fun bind(mid: Long) {
-        if (mutable.value.account != mid) {
+    fun bind(mid: Long, offline: Boolean) {
+        if (mutable.value.account != mid || this.offline != offline) {
+            this.offline = offline
+            radarJob?.cancel()
+            radarJob = null
+            radarSession = BiliRadarSession()
+            radarVerifiedAccount = false
+            radarSeedCursor = 0
+            radarState.value = ClassicalRadar()
             refreshJob?.cancel()
             loadMoreVideosJob?.cancel()
             postsJob?.cancel()

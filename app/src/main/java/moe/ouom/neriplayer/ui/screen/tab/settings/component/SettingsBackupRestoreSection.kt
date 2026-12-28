@@ -85,6 +85,7 @@ import moe.ouom.neriplayer.ui.viewmodel.ConfigTransferUiState
 import moe.ouom.neriplayer.ui.viewmodel.BackupRestoreUiState
 import moe.ouom.neriplayer.ui.viewmodel.GitHubSyncUiState
 import moe.ouom.neriplayer.ui.viewmodel.GitHubSyncViewModel
+import moe.ouom.neriplayer.data.sync.webdav.SyncIssue
 import moe.ouom.neriplayer.ui.viewmodel.WebDavSyncUiState
 import moe.ouom.neriplayer.ui.viewmodel.WebDavSyncViewModel
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsChoiceRow
@@ -359,6 +360,8 @@ internal fun SettingsBackupRestoreSection(
                     .settingsItemClickable(onClick = onImportConfigClick),
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
             )
+
+            moe.ouom.neriplayer.ui.component.classical.ListeningBackupButton()
 
             backupRestoreUiState.exportProgress?.let { progress ->
                 ProgressStatusItem(
@@ -708,7 +711,7 @@ internal fun SettingsBackupRestoreSection(
             ) {
             MiuixSettingsSectionIntro(
                 title = "Mov. 云同步账号 / WebDAV",
-                description = "登录 Mov. 账号免配置跨网络同步（sync.restinnotes.me），也支持自定义 WebDAV"
+                description = "登录 Mov. 账号即可同步，也可选择高级设置中的自定义 WebDAV"
             )
 
             ListItem(
@@ -740,6 +743,7 @@ internal fun SettingsBackupRestoreSection(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
             )
 
+            if (webDavState.isMovCloud && webDavVm != null) MovProtection(webDavVm, webDavState)
             if (!webDavState.isConfigured) {
                 ListItem(
                     leadingContent = {
@@ -795,17 +799,30 @@ internal fun SettingsBackupRestoreSection(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
-                    headlineContent = { Text(stringResource(R.string.sync_now)) },
+                    headlineContent = {
+                        Text(stringResource(if (webDavState.isSyncing) R.string.sync_running else R.string.sync_now))
+                    },
                     supportingContent = {
-                        if (webDavState.lastSyncTime > 0) {
-                            Text(
-                                stringResource(
-                                    R.string.sync_last_time,
-                                    formatSyncTime(webDavState.lastSyncTime)
+                        Column {
+                            val issue = webDavState.syncIssue
+                            if (!webDavState.isSyncing && issue != null) {
+                                val hint = when (issue) {
+                                    SyncIssue.NETWORK -> R.string.sync_problem_network
+                                    SyncIssue.RECOVERY -> R.string.sync_problem_key
+                                    SyncIssue.AUTH -> if (webDavState.isMovCloud) R.string.sync_problem_login else R.string.webdav_auth_failed
+                                    SyncIssue.FAILED -> R.string.sync_problem_other
+                                    SyncIssue.PENDING -> R.string.sync_changes_pending
+                                }
+                                Text(
+                                    if (issue == SyncIssue.PENDING) stringResource(hint)
+                                    else stringResource(R.string.sync_problem_at, formatSyncTime(webDavState.issueTime), stringResource(hint)),
+                                    color = if (issue == SyncIssue.PENDING) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.error
                                 )
-                            )
-                        } else {
-                            Text(stringResource(R.string.sync_not_synced))
+                            }
+                            Text(if (webDavState.lastSyncTime > 0)
+                                stringResource(R.string.sync_last_success, formatSyncTime(webDavState.lastSyncTime))
+                            else stringResource(R.string.sync_never_succeeded))
                         }
                     },
                     trailingContent = {
@@ -816,7 +833,7 @@ internal fun SettingsBackupRestoreSection(
                             )
                         } else {
                             MiuixSettingsTextButton(onClick = { webDavVm?.performSync(context) }) {
-                                Text(stringResource(R.string.sync_title))
+                                Text(stringResource(if (webDavState.syncIssue == null) R.string.sync_title else R.string.sync_try_again))
                             }
                         }
                     },

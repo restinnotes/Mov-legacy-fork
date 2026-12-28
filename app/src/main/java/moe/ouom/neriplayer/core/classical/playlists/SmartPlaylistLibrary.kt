@@ -112,7 +112,7 @@ internal suspend fun expandSmartPlaylistTracks(
         val previous = evidence[key]
         val rec = if (missing.isNotEmpty() && previous?.source?.partIndex == null &&
             previous?.source?.groupId?.startsWith("bilibili:") == true
-        ) ClassicalCatalog.recognize(context, song, allowNetwork = false) else previous
+        ) ClassicalCatalog.recognizeListening(context, song) else previous
         Triple(key, ClassicalCatalog.enrichSongWithBiliEvidence(context, song), rec)
     }
     val expanded = mutableListOf<Pair<SongItem, RecordingRecognition?>>()
@@ -147,13 +147,14 @@ internal suspend fun expandSmartPlaylistTracks(
                         videoTitle = cached.title,
                         ownerName = cached.uploader,
                         coverUrl = fallbackCover,
+                        pageCount = cached.pages.size,
                         preserveFullTitle = true,
                     )
                 }
                 val pageRecs = candidateSongs.map { pageSong ->
                     currentCoroutineContext().ensureActive()
                     val cid = pageSong.biliPlaybackCidOrNull()
-                    heardByCid[cid]?.second ?: ClassicalCatalog.recognize(context, pageSong, allowNetwork = false)
+                    heardByCid[cid]?.second ?: ClassicalCatalog.recognizeListening(context, pageSong)
                 }
                 if (shouldExpandWholeSubmission(topic.dimension, topic.entityId, pageRecs)) {
                     candidateSongs.zip(pageRecs).forEach { (pageSong, pageRec) ->
@@ -229,7 +230,7 @@ internal suspend fun browseHistoryLibrary(context: Context, offline: Boolean, to
         val matched = songs.entries.mapNotNull { (key, song) ->
             currentCoroutineContext().ensureActive()
             if (key in topic.allHeardKeys) return@mapNotNull null
-            val rec = ClassicalCatalog.recognize(context, song, allowNetwork = false)
+            val rec = ClassicalCatalog.recognizeListening(context, song)
             val matches = rec.kind == ContentKind.PERFORMANCE && when (topic.dimension) {
                 ListeningDimension.COMPOSER -> rec.composers.any { it.id == topic.entityId } || rec.works.any { it.composerId == topic.entityId }
                 ListeningDimension.PERFORMER -> rec.performers.any { it.id == topic.entityId }

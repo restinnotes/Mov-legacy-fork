@@ -22,7 +22,7 @@ import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.core.classical.MovRecordingSource
 
 internal fun movSourceMarkTint(source: MovRecordingSource, fallback: Color): Color = when (source) {
-    MovRecordingSource.BILIBILI, MovRecordingSource.YOUTUBE -> Color.Unspecified
+    MovRecordingSource.BILIBILI, MovRecordingSource.YOUTUBE, MovRecordingSource.QQ -> Color.Unspecified
     MovRecordingSource.NETEASE -> Color(0xFFD43C33)
     MovRecordingSource.LOCAL, MovRecordingSource.UNKNOWN -> fallback
 }
@@ -46,6 +46,7 @@ internal fun MovSourceMark(
     val iconAndLabel = when (source) {
         MovRecordingSource.BILIBILI -> R.drawable.ic_bilibili to R.string.cd_bilibili
         MovRecordingSource.YOUTUBE -> R.drawable.ic_youtube to R.string.common_youtube
+        MovRecordingSource.QQ -> R.drawable.ic_qq_music to R.string.qq_source
         MovRecordingSource.NETEASE -> R.drawable.ic_netease_cloud_music to R.string.cd_netease
         else -> null
     }

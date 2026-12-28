@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Timer
@@ -75,7 +76,9 @@ import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.displayArtist
 import moe.ouom.neriplayer.data.model.displayName
 import moe.ouom.neriplayer.data.model.stableKey
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
 import moe.ouom.neriplayer.data.stats.TrackStat
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.ui.component.sheet.bottomSheetScrollGuard
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.viewmodel.NowPlayingViewModel
@@ -86,6 +89,8 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.util.media.buildRemoteSongShareUrl
 import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
 import moe.ouom.neriplayer.util.platform.BiliExternalTarget
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
 import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 import kotlin.math.roundToInt
@@ -113,6 +118,7 @@ internal fun MoreOptionsMainContent(
     onShowClassicalSource: (() -> Unit)?,
     onShowQualitySwitch: () -> Unit,
     onEnterAlbum: (AlbumSummary) -> Unit,
+    onOpenArtist: (() -> Unit)? = null,
     onDismissSheet: (() -> Unit) -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -159,8 +165,16 @@ internal fun MoreOptionsMainContent(
             onOpenLyricBehavior = onOpenLyricBehavior,
             onOpenFontSize = onOpenFontSize,
             onEnterAlbum = onEnterAlbum,
+            onOpenArtist = onOpenArtist,
             snackbarHostState = snackbarHostState
         )
+        originalSong.neteaseAccessTag()?.let { accessTag ->
+            ListItem(
+                headlineContent = { Text(stringResource(accessTag.labelRes)) },
+                supportingContent = { Text(stringResource(accessTag.descriptionRes)) },
+                leadingContent = { NeteaseVipBadge(tag = accessTag) }
+            )
+        }
         if (PlayerManager.isBiliTrack(originalSong)) {
             OpenInBiliExternalAction(
                 song = originalSong,
@@ -173,6 +187,10 @@ internal fun MoreOptionsMainContent(
                 modifier = Modifier.clickable(onClick = onOpenBiliVideoSkip)
             )
         }
+        OpenInYouTubeExternalAction(
+            song = originalSong,
+            onDismissSheet = onDismissSheet
+        )
         ShareSongAction(
             song = originalSong,
             queue = queue,
@@ -364,6 +382,7 @@ private fun LyricsAndAlbumActions(
     onOpenLyricBehavior: () -> Unit,
     onOpenFontSize: () -> Unit,
     onEnterAlbum: (AlbumSummary) -> Unit,
+    onOpenArtist: (() -> Unit)?,
     snackbarHostState: SnackbarHostState
 ) {
     // Classical 底层已禁歌词：只隐藏歌词行为/字号入口，保留专辑入口。
@@ -388,49 +407,71 @@ private fun LyricsAndAlbumActions(
             modifier = Modifier.clickable(onClick = onOpenFontSize)
         )
     }
-    if (!isNeteaseAlbumNavigationSource(song)) return
+    val showNeteaseAlbum = isNeteaseAlbumNavigationSource(song)
+    val showNeteaseArtist = onOpenArtist != null && isNeteaseArtistNavigationSource(song)
+    if (!showNeteaseAlbum && !showNeteaseArtist) return
 
-    val albumName = neteaseAlbumDisplayName(song)
-    val context = LocalContext.current
-    val composeResources = LocalResources.current
-    var albumResolveRequest by remember(song) { mutableIntStateOf(0) }
-    var resolvingAlbum by remember(song) { mutableStateOf(false) }
+    if (showNeteaseAlbum) {
+        val albumName = neteaseAlbumDisplayName(song)
+        val composeResources = LocalResources.current
+        var albumResolveRequest by remember(song) { mutableIntStateOf(0) }
+        var resolvingAlbum by remember(song) { mutableStateOf(false) }
 
-    LaunchedEffect(song, albumResolveRequest) {
-        if (albumResolveRequest == 0) return@LaunchedEffect
-        val album = try {
-            resolveNeteaseAlbum(song)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            NPLogger.e("MoreOptionsMainContent", "解析网易云专辑失败", error)
-            null
+        LaunchedEffect(song, albumResolveRequest) {
+            if (albumResolveRequest == 0) return@LaunchedEffect
+            val album = try {
+                resolveNeteaseAlbum(song)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                NPLogger.e("MoreOptionsMainContent", "解析网易云专辑失败", error)
+                null
+            }
+            resolvingAlbum = false
+            if (album != null) {
+                onEnterAlbum(album)
+            } else {
+                snackbarHostState.showNeriSnackbar(composeResources.getString(R.string.music_get_detail_failed))
+            }
         }
-        resolvingAlbum = false
-        if (album != null) {
-            onEnterAlbum(album)
+
+        val albumLabel = if (albumName.isNotBlank()) {
+            stringResource(R.string.music_view_album, albumName)
         } else {
-            snackbarHostState.showNeriSnackbar(composeResources.getString(R.string.music_get_detail_failed))
+            stringResource(R.string.music_view_album_generic)
         }
+        ListItem(
+            headlineContent = { Text(albumLabel) },
+            leadingContent = {
+                if (resolvingAlbum) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(Icons.Outlined.LibraryMusic, null)
+                }
+            },
+            modifier = Modifier.clickable(enabled = !resolvingAlbum) {
+                resolvingAlbum = true
+                albumResolveRequest++
+            }
+        )
     }
 
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.music_view_album, albumName)) },
-        leadingContent = {
-            if (resolvingAlbum) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            } else {
-                Icon(Icons.Outlined.LibraryMusic, null)
-            }
-        },
-        modifier = Modifier.clickable(enabled = !resolvingAlbum) {
-            resolvingAlbum = true
-            albumResolveRequest++
+    if (showNeteaseArtist) {
+        val artistName = song.displayArtist().trim()
+        val artistLabel = if (artistName.isNotBlank()) {
+            stringResource(R.string.music_view_artist, artistName)
+        } else {
+            stringResource(R.string.music_view_artist_generic)
         }
-    )
+        ListItem(
+            headlineContent = { Text(artistLabel) },
+            leadingContent = { Icon(Icons.Outlined.Person, null) },
+            modifier = Modifier.clickable(onClick = onOpenArtist)
+        )
+    }
 }
 
 @Composable
@@ -459,12 +500,34 @@ private fun OpenInBiliExternalAction(
 }
 
 @Composable
-internal fun ShareSongAction(
+private fun OpenInYouTubeExternalAction(
+    song: SongItem,
+    onDismissSheet: (() -> Unit) -> Unit
+) {
+    val context = LocalContext.current
+    val target = remember(song) {
+        YouTubeExternalTarget.fromSong(song)
+    } ?: return
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+        leadingContent = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+        modifier = Modifier.clickable {
+            val isCurrent = PlayerManager.currentSongFlow.value?.stableKey() == song.stableKey()
+            val progressMs = if (isCurrent) PlayerManager.playbackPositionFlow.value else null
+            val launchTarget = target.copy(progressMs = progressMs)
+            onDismissSheet {
+                YouTubeExternalNavigator.open(context, launchTarget)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ShareSongAction(
     song: SongItem,
     queue: List<SongItem>,
     snackbarHostState: SnackbarHostState,
-    onDismissSheet: (() -> Unit) -> Unit,
-    launchImmediately: Boolean = false
+    onDismissSheet: (() -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val composeResources = LocalResources.current
@@ -505,9 +568,7 @@ internal fun ShareSongAction(
         val shareIntent = Intent.createChooser(sendIntent, null)
         onDismissSheet { context.startActivity(shareIntent) }
     }
-    if (launchImmediately) {
-        LaunchedEffect(song) { share() }
-    } else ListItem(
+    ListItem(
         headlineContent = { Text(stringResource(R.string.action_share)) },
         leadingContent = { Icon(Icons.Outlined.Share, null) },
         modifier = Modifier.clickable(onClick = share)

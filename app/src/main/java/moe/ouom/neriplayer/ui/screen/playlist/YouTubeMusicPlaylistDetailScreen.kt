@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -133,6 +134,8 @@ import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.util.format.formatDuration
 import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
 import moe.ouom.neriplayer.util.search.playlistSearchValues
 
@@ -495,6 +498,22 @@ fun YouTubeMusicPlaylistDetailScreen(
                                 imageVector = Icons.Filled.Refresh,
                                 contentDescription = stringResource(R.string.action_refresh)
                             )
+                        }
+                        val externalPlaylistTarget = remember(resolvedPlaylist) {
+                            YouTubeExternalTarget.fromPlaylist(resolvedPlaylist)
+                        }
+                        if (externalPlaylistTarget != null) {
+                            HapticIconButton(
+                                onClick = {
+                                    YouTubeExternalNavigator.open(context, externalPlaylistTarget)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = stringResource(R.string.youtube_open_in_youtube),
+                                    tint = playlistTopBarContentColor
+                                )
+                            }
                         }
                         HapticIconButton(
                             onClick = {
@@ -1294,6 +1313,22 @@ private fun YouTubeMusicSongRow(
                         showMenu = false
                     }
                 )
+                val youtubeTarget = remember(song) { YouTubeExternalTarget.fromSong(song) }
+                if (youtubeTarget != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            YouTubeExternalNavigator.open(context, youtubeTarget)
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_copy_song_info)) },
                     leadingIcon = {

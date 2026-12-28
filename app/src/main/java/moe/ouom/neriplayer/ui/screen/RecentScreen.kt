@@ -59,6 +59,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
@@ -138,7 +139,15 @@ import moe.ouom.neriplayer.data.model.displayArtist
 import moe.ouom.neriplayer.data.model.displayName
 import moe.ouom.neriplayer.data.model.sameIdentityAs
 import moe.ouom.neriplayer.data.model.stableKey
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
 import moe.ouom.neriplayer.ui.LocalMiniPlayerHeight
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
+import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
+import moe.ouom.neriplayer.util.platform.BiliExternalTarget
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
+import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
+import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingArtwork
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingContent
 import androidx.compose.foundation.layout.Arrangement
@@ -148,6 +157,7 @@ import androidx.compose.ui.unit.sp
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingLeadingColumn
 import moe.ouom.neriplayer.ui.component.classical.rememberRecentRecordingRowText
 import moe.ouom.neriplayer.ui.component.classical.rememberRecentRecordingText
+import moe.ouom.neriplayer.ui.component.classical.rememberSingleBiliTitle
 import moe.ouom.neriplayer.ui.component.classical.unescapeRecordingText
 import moe.ouom.neriplayer.ui.component.download.SongDownloadSubtitle
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
@@ -614,6 +624,36 @@ fun RecentScreen(
                                                 showMenu = false
                                             }
                                         )
+                                        val biliTarget = remember(song) { BiliExternalTarget.fromSong(song) }
+                                        if (biliTarget != null) {
+                                            val biliExternalApp = rememberBiliExternalAppPreference()
+                                            DropdownMenuItem(
+                                                text = { Text(biliOpenActionLabel(biliExternalApp)) },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+                                                onClick = {
+                                                    showMenu = false
+                                                    BiliExternalNavigator.open(
+                                                        context = context,
+                                                        target = biliTarget,
+                                                        preference = biliExternalApp
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        val youtubeTarget = remember(song) { YouTubeExternalTarget.fromSong(song) }
+                                        if (youtubeTarget != null) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+                                                onClick = {
+                                                    showMenu = false
+                                                    YouTubeExternalNavigator.open(
+                                                        context = context,
+                                                        target = youtubeTarget
+                                                    )
+                                                }
+                                            )
+                                        }
                                         if (group != null) {
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.classical_song_details)) },
@@ -649,7 +689,9 @@ fun RecentScreen(
                             Text(text.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         val bili = group.source == MovRecordingSource.BILIBILI
-                        val originals = listOfNotNull(group.title, group.lastPartTitle, song.originalName)
+                        val singleTitle = rememberSingleBiliTitle(song)
+                        val originals = (if (singleTitle != null) listOf(singleTitle)
+                            else listOfNotNull(group.title, group.lastPartTitle, song.originalName))
                             .map { it.unescapeRecordingText() }
                             .filter { it.isNotBlank() && it != text.title }
                             .distinct()
@@ -864,18 +906,29 @@ private fun RecentRowRich(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val neteaseAccessTag = song.neteaseAccessTag()
                 ClassicalRecordingRowMetadata(
                     line = rowText,
                     color = colors.onSurfaceVariant,
                     source = recentGroup.source,
-                    endContent = if (downloaded) {
+                    endContent = if (downloaded || neteaseAccessTag != null) {
                         {
-                            Icon(
-                                Icons.Outlined.DownloadDone,
-                                contentDescription = stringResource(R.string.cd_downloaded),
-                                modifier = Modifier.size(14.dp),
-                                tint = colors.primary,
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                neteaseAccessTag?.let { tag ->
+                                    NeteaseVipBadge(tag = tag)
+                                }
+                                if (downloaded) {
+                                    Icon(
+                                        Icons.Outlined.DownloadDone,
+                                        contentDescription = stringResource(R.string.cd_downloaded),
+                                        modifier = Modifier.size(14.dp),
+                                        tint = colors.primary,
+                                    )
+                                }
+                            }
                         }
                     } else null,
                 )
@@ -980,12 +1033,21 @@ private fun RecentRowRich(
         Spacer(Modifier.width(12.dp))
 
         Column(Modifier.weight(1f)) {
-            Text(
-                primaryTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    primaryTitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                song.neteaseAccessTag()?.let { tag ->
+                    NeteaseVipBadge(tag = tag)
+                }
+            }
             SongDownloadSubtitle(
                 text = secondaryText,
                 downloaded = downloaded,

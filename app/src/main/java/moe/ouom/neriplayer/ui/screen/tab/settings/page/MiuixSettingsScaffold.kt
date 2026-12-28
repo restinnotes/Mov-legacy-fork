@@ -299,6 +299,8 @@ private fun MiuixSettingsPageRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val entry = page.movHomeEntry()
+    val title = stringResource(entry?.title ?: page.titleRes)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,7 +328,7 @@ private fun MiuixSettingsPageRow(
         ) {
             Icon(
                 imageVector = page.icon,
-                contentDescription = stringResource(page.titleRes),
+                contentDescription = null,
                 modifier = Modifier.size(22.dp),
                 tint = if (selected) {
                     MaterialTheme.colorScheme.primary
@@ -340,7 +342,7 @@ private fun MiuixSettingsPageRow(
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
-                text = stringResource(page.titleRes),
+                text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (selected) {
                     MaterialTheme.colorScheme.primary
@@ -349,7 +351,7 @@ private fun MiuixSettingsPageRow(
                 }
             )
             Text(
-                text = stringResource(page.descriptionRes),
+                text = stringResource(entry?.description ?: page.descriptionRes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

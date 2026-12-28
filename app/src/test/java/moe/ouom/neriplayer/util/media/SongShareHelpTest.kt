@@ -11,6 +11,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SongShareHelpTest {
+    @Test
+    fun qqSharesPublicMidEvenWithCachedStreamOrMisleadingAlbum() {
+        val track = song(-99L, "${PlayerManager.NETEASE_SOURCE_TAG}Album",
+            mediaUri = "https://dl.stream.qqmusic.qq.com/a.mp3?vkey=private",
+            channelId = "qq").copy(audioId = "003xAbc0012Wxy")
+        val url = buildRemoteSongShareUrl(track, emptyList())
+        assertEquals("https://y.qq.com/n/ryqq/songDetail/003xAbc0012Wxy", url)
+        assertTrue(isShareablePublicHttpUrl(url))
+        assertFalse(isShareablePublicHttpUrl("$url?vkey=private"))
+        assertFalse(isShareablePublicHttpUrl(track.mediaUri))
+        assertFalse(isShareablePublicHttpUrl("https://y.qq.com/other"))
+        for (mid in listOf(null, "", "../foo", "aaa?key=leak", "x#bad")) {
+            assertNull(buildRemoteSongShareUrl(track.copy(audioId = mid), emptyList()))
+        }
+    }
+
 
     @Test
     fun `netease album tag builds catalog page`() {

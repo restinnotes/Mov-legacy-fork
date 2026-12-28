@@ -50,6 +50,8 @@ import moe.ouom.neriplayer.data.sync.github.SecureTokenStorage
 import moe.ouom.neriplayer.core.startup.LegacyJsonCleanupScheduler
 import moe.ouom.neriplayer.util.io.writeTextAtomically
 import moe.ouom.neriplayer.data.sync.model.SyncRecentPlayDeletion
+import moe.ouom.neriplayer.data.sync.webdav.MOV_CLOUD_SERVER_URL
+import moe.ouom.neriplayer.data.sync.webdav.WebDavStorage
 import moe.ouom.neriplayer.data.sync.webdav.WebDavSyncWorker
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.core.logging.NPLogger
@@ -169,8 +171,10 @@ class PlayHistoryRepository private constructor(
     private val storage by lazy { SecureTokenStorage(app) }
     private val syncPreferences by lazy { SyncPreferences(app) }
     private var lastBatchSyncTime = 0L
+    private var lastGitHubProgressSyncTime = 0L
     private val historyMutex = Mutex()
     private var pendingSettledSyncJob: Job? = null
+    private val webDav by lazy { WebDavStorage(app) }
 
     private fun loadInitialHistory(): List<PlayedEntry> {
         if (roomStorageEnabled && roomStore != null) {
@@ -312,7 +316,7 @@ class PlayHistoryRepository private constructor(
     private fun triggerAutoSync(urgency: PlayHistorySyncUrgency) {
         val delayMs = playHistoryAutoSyncDelayMillis(urgency)
         if (delayMs > 0L) {
-            pendingSettledSyncJob?.cancel()
+            if (pendingSettledSyncJob?.isActive == true) return
             pendingSettledSyncJob = scope.launch {
                 delay(delayMs)
                 triggerAutoSyncNow()
@@ -394,7 +398,8 @@ class PlayHistoryRepository private constructor(
     fun updateRememberedPlaybackPosition(
         song: SongItem,
         positionMs: Long,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        periodic: Boolean = false
     ) {
         val normalizedPositionMs = positionMs.coerceAtLeast(0L)
         scope.launch {
@@ -436,10 +441,17 @@ class PlayHistoryRepository private constructor(
                 if (!LocalSongSupport.isLocalSong(song.album, song.mediaUri, song.albumId, app)) {
                     storage.removeRecentPlayDeletion(song.identityKey())
                 }
-                triggerSyncIfNeeded(
-                    urgency = PlayHistorySyncUrgency.SETTLED,
-                    markMutation = false
-                )
+                // Mov checkpoints use the small playback endpoint. Keep the full history
+                // in the next snapshot without scheduling one every 15 seconds.
+                if (!periodic || webDav.getServerUrl() != MOV_CLOUD_SERVER_URL) {
+                    triggerSyncIfNeeded(PlayHistorySyncUrgency.SETTLED, markMutation = false)
+                } else if (storage.isAutoSyncEnabled() && storage.isConfigured()) {
+                    val interval = syncPreferences.getUpdateMode(storage.getLegacyPlayHistoryUpdateModeName()).intervalMillis
+                    if (now - maxOf(lastBatchSyncTime, lastGitHubProgressSyncTime) >= interval) {
+                        lastGitHubProgressSyncTime = now
+                        GitHubSyncWorker.scheduleDelayedSync(app)
+                    }
+                }
             }
         }
     }

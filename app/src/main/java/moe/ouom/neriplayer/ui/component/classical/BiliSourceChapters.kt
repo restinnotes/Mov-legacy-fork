@@ -20,12 +20,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.core.api.bili.*
 import moe.ouom.neriplayer.core.classical.formatClassicalDuration
+import moe.ouom.neriplayer.core.classical.MovRecordingSource
+import moe.ouom.neriplayer.core.classical.movRecordingSource
 import moe.ouom.neriplayer.core.classical.queue.sharedBiliVideoInfoCache
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.data.model.SongItem
@@ -34,7 +37,7 @@ import moe.ouom.neriplayer.data.model.stableKey
 internal suspend fun loadPlayingChapters(song: SongItem): BiliPartChapters {
     val client = PlayerManager.biliClient
     val aid = song.audioId?.toLongOrNull()?.takeIf { it > 0 }
-    val cid = song.biliCidOrNull()
+    val cid = song.biliPlaybackCidOrNull()
     val bvid = song.biliBvidOrNull()
     val cached = bvid?.let(sharedBiliVideoInfoCache::get)
     if (cid != null && aid != null) {
@@ -50,18 +53,20 @@ internal suspend fun loadPlayingChapters(song: SongItem): BiliPartChapters {
     return client.getPartChapters(resolved.avid, resolved.cid, resolved.pageInfo?.page)
 }
 
-/** Do not start requests from the pager's warm, off-screen copy. Cache even an empty
- * successful response for this part; a failed request can retry on the next visit. */
+/** The portrait pager owns one request for both pages. Cache successful empty responses too. */
 @Composable
 internal fun rememberPlayingChapters(
     song: SongItem?,
     active: Boolean,
+    offlineMode: Boolean,
     load: suspend (SongItem) -> BiliPartChapters = ::loadPlayingChapters
 ): BiliPartChapters? {
-    if (song == null) return null
-    val key = song.stableKey() // Includes the CID for distinct parts of the same video.
-    var part by remember(key) { mutableStateOf<BiliPartChapters?>(null) }
-    LaunchedEffect(key, active) {
+    if (offlineMode || song == null || song.movRecordingSource() != MovRecordingSource.BILIBILI) return null
+    val key = song.stableKey()
+    // A resolved search result can acquire its playback CID without changing its queue key.
+    val cid = song.biliPlaybackCidOrNull()
+    var part by remember(key, cid) { mutableStateOf<BiliPartChapters?>(null) }
+    LaunchedEffect(key, cid, active) {
         if (active && part == null) {
             try {
                 val loaded = load(song)
@@ -81,7 +86,8 @@ internal fun rememberPlayingChapters(
 internal fun LazyListScope.biliChapterItems(
     part: BiliPartChapters?,
     seekEnabled: Boolean,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    current: BiliChapter? = null
 ) {
     if (part == null || part.chapters.isEmpty()) return
     item(key = "chapter-heading") {
@@ -92,8 +98,11 @@ internal fun LazyListScope.biliChapterItems(
         )
     }
     items(part.chapters, key = { "chapter:${part.cid}:${it.startSeconds}" }) { chapter ->
+        val isCurrent = chapter == current
         ListItem(
-            headlineContent = { Text(chapter.label) },
+            headlineContent = {
+                Text(chapter.label, color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified)
+            },
             leadingContent = {
                 val link = if (seekEnabled) sourceTimestampLinkStyle(MaterialTheme.colorScheme.background) else null
                 Text(
@@ -103,9 +112,11 @@ internal fun LazyListScope.biliChapterItems(
                     textDecoration = link?.textDecoration
                 )
             },
-            modifier = Modifier.fillMaxWidth().clickable(enabled = seekEnabled, role = Role.Button) {
-                onSeek(chapter.startMs)
-            }
+            modifier = Modifier.fillMaxWidth()
+                .then(if (current != null) Modifier.semantics { selected = isCurrent } else Modifier)
+                .clickable(enabled = seekEnabled, role = Role.Button) {
+                    onSeek(chapter.startMs)
+                }
         )
     }
 }

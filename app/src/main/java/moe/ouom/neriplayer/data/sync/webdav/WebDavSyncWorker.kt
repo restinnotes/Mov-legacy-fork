@@ -157,7 +157,7 @@ class WebDavSyncWorker(
                 ) {
                     showErrorNotification(error)
                 }
-                if (error is WebDavAuthException || error is WebDavMissingConcurrencyTokenException) {
+                if (error is MovKeyException || error is WebDavAuthException || error is WebDavMissingConcurrencyTokenException) {
                     Result.failure()
                 } else {
                     Result.retry()

@@ -37,15 +37,16 @@ internal fun rememberRecentRecordingRowText(
     recording: ClassicalRecentPlayback,
     @Suppress("UNUSED_PARAMETER") language: ClassicalMetadataLanguage,
 ): ClassicalRecordingRowText {
-    return remember(recording) {
+    val singleTitle = rememberSingleBiliTitle(recording.song)
+    return remember(recording, singleTitle) {
         val song = recording.song
         val credit = classicalRecordingCredit(song)
-        val rawTitle = (song.customName?.takeIf(String::isNotBlank) ?: song.name).trim()
+        val rawTitle = (singleTitle ?: song.customName?.takeIf(String::isNotBlank) ?: song.name).trim()
         val placeholder = rawTitle.isBlank() ||
             ClassicalDisplayNormalizer.isPlaceholderTitle(rawTitle) ||
             rawTitle.equals("video", ignoreCase = true)
         val filePart = encodedPart.matchEntire(rawTitle)?.groupValues?.get(1)
-        val useParent = song.customName.isNullOrBlank() && recording.lastPartTitle != null &&
+        val useParent = singleTitle == null && song.customName.isNullOrBlank() && recording.lastPartTitle != null &&
             (placeholder || filePart != null || numberedPart.matches(rawTitle))
         val resolvedTitle = if (useParent && recording.title.isNotBlank()) recording.title.trim() else rawTitle
         val cleanTitle = if (song.customName.isNullOrBlank()) resolvedTitle.unescapeRecordingText() else resolvedTitle

@@ -92,6 +92,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sync
+import moe.ouom.neriplayer.ui.component.classical.rememberSingleBiliTitle
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -245,8 +246,12 @@ import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
 import moe.ouom.neriplayer.util.search.playlistSearchValues
 import moe.ouom.neriplayer.util.search.SearchTextMatcher
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
 import moe.ouom.neriplayer.util.platform.BiliExternalTarget
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
 import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsButton
@@ -2228,8 +2233,8 @@ fun LocalPlaylistDetailScreen(
                                             // 标题/歌手
                                             val classical = ClassicalLowPower.enabled
                                             val classicalRow = if (classical) {
-                                                remember(song, itemContext) {
-                                                    val rawTitle = song.displayName()
+                                                val rawTitle = rememberSingleBiliTitle(song) ?: song.displayName()
+                                                remember(song, itemContext, rawTitle) {
                                                     val credit = classicalRecordingCredit(song)
                                                     val uploader = credit.uploader ?: credit.platform
                                                     val artist = if (uploader != null) {
@@ -2278,17 +2283,21 @@ fun LocalPlaylistDetailScreen(
                                                         playlistModernListPrimaryContentColor()
                                                     }
                                                 )
+                                                val neteaseAccessTag = song.neteaseAccessTag()
                                                 if (classicalRow != null) {
                                                     ClassicalRecordingRowMetadata(
                                                         line = classicalRow,
                                                         color = playlistModernListSecondaryContentColor(),
                                                         source = remember(song) { song.movRecordingSource() },
-                                                        endContent = if (isPlayingSong || offlineLabel != null) {
+                                                        endContent = if (isPlayingSong || offlineLabel != null || neteaseAccessTag != null) {
                                                             {
                                                                 Row(
                                                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                                     verticalAlignment = Alignment.CenterVertically
                                                                 ) {
+                                                                    neteaseAccessTag?.let { tag ->
+                                                                        NeteaseVipBadge(tag = tag)
+                                                                    }
                                                                     offlineLabel?.let { label ->
                                                                         Text(
                                                                             text = label,
@@ -2307,12 +2316,22 @@ fun LocalPlaylistDetailScreen(
                                                         } else null
                                                     )
                                                 } else {
-                                                    SongDownloadSubtitle(
-                                                        text = song.displayArtist(),
-                                                        downloaded = !ClassicalLowPower.enabled && song.stableKey() in legacyDownloadedKeys,
-                                                        statusLabel = offlineLabel,
-                                                        color = playlistModernListSecondaryContentColor()
-                                                    )
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Box(Modifier.weight(1f, fill = false)) {
+                                                            SongDownloadSubtitle(
+                                                                text = song.displayArtist(),
+                                                                downloaded = !ClassicalLowPower.enabled && song.stableKey() in legacyDownloadedKeys,
+                                                                statusLabel = offlineLabel,
+                                                                color = playlistModernListSecondaryContentColor()
+                                                            )
+                                                        }
+                                                        neteaseAccessTag?.let { tag ->
+                                                            NeteaseVipBadge(tag = tag)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2362,6 +2381,9 @@ fun LocalPlaylistDetailScreen(
                                                             expanded = showMoreMenu,
                                                             onDismissRequest = { showMoreMenu = false }
                                                         ) {
+                                                                if (song.channelId.equals("qq", true) && !song.isLocalSong()) {
+                                                                    moe.ouom.neriplayer.ui.screen.tab.QqSongActions(song) { showMoreMenu = false }
+                                                                }
                                                                 if (song.isLocalSong()) {
                                                                     DropdownMenuItem(
                                                                         text = { Text(stringResource(R.string.local_song_open_details)) },
@@ -2471,6 +2493,27 @@ fun LocalPlaylistDetailScreen(
                                                                             context = context,
                                                                             target = biliTarget,
                                                                             preference = biliExternalApp
+                                                                        )
+                                                                    }
+                                                                )
+                                                            }
+                                                            val youtubeTarget = remember(song) {
+                                                                YouTubeExternalTarget.fromSong(song)
+                                                            }
+                                                            if (youtubeTarget != null) {
+                                                                DropdownMenuItem(
+                                                                    text = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+                                                                    leadingIcon = {
+                                                                        Icon(
+                                                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                                                            contentDescription = null
+                                                                        )
+                                                                    },
+                                                                    onClick = {
+                                                                        showMoreMenu = false
+                                                                        YouTubeExternalNavigator.open(
+                                                                            context = context,
+                                                                            target = youtubeTarget
                                                                         )
                                                                     }
                                                                 )

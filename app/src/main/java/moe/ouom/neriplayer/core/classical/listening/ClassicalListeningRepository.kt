@@ -61,7 +61,7 @@ internal class LocalListeningEvidence {
                 val cached = previous[key]
                 next[key] = if (cached != null && cached.first == song) cached else {
                     val recognition = try {
-                        ClassicalCatalog.recognize(context.applicationContext, song, allowNetwork = false).let { r ->
+                        ClassicalCatalog.recognizeListening(context.applicationContext, song).let { r ->
                             // Stats need confirmed credits + join keys, not an archive of raw descriptions/comments.
                             r.copy(source = r.source.copy(parentTitle = "", partTitle = "", uploader = "",
                                 description = "", artistCredit = ""), candidates = emptyList(), years = emptyList(), arrangers = emptyList())

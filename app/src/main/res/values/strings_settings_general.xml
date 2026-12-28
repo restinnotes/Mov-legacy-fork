@@ -8,14 +8,14 @@
     <string name="settings_search_result_context">%1$s · %2$s</string>
     <string name="settings_general">通用</string>
     <string name="settings_general_desc">语言、触感和全局行为</string>
-    <string name="settings_accounts_desc">管理网易云、哔哩哔哩和 YouTube 登录状态</string>
+    <string name="settings_accounts_desc">管理各音源平台的登录状态</string>
     <string name="settings_personalization">个性化</string>
     <string name="settings_network">网络设置</string>
     <string name="settings_bypass_proxy">绕过系统代理</string>
     <string name="settings_bypass_proxy_desc">应用内网络请求不走系统代理</string>
     <string name="settings_restart_hint">修改后可能需要重启应用以获得最佳效果</string>
     <string name="settings_expand_network">网络连接与代理选项</string>
-    <string name="settings_about_desc">版本信息、项目主页和开发者模式</string>
+    <string name="settings_about_desc">使用指南、隐私说明、版本信息和项目主页</string>
     <string name="settings_always_record_logs">始终记录日志</string>
     <string name="settings_always_record_logs_desc">持续写入运行日志</string>
     <string name="settings_explore_search_history">探索页搜索历史</string>
@@ -76,7 +76,7 @@
     <string name="settings_display_desc">控制封面、歌词与背景的显示方式</string>
     <string name="settings_home_hidden_notice">当前已关闭全部首页卡片，首页会从底部栏隐藏。</string>
     <string name="settings_playback">播放设置</string>
-    <string name="settings_playback_expand">淡入淡出、进度记忆与音频输出</string>
+    <string name="settings_playback_expand">播放行为、进度记忆与音频输出</string>
     <string name="settings_playback_section_behavior">播放行为</string>
     <string name="settings_playback_section_behavior_desc">控制播放状态、进度记忆和断连处理</string>
     <string name="settings_playback_section_audio_output">音频输出</string>

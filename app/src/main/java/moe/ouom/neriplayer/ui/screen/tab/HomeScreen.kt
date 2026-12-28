@@ -118,11 +118,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import moe.ouom.neriplayer.data.sync.webdav.MovPlayback
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import moe.ouom.neriplayer.core.classical.queue.sharedBiliVideoInfoCache
+import moe.ouom.neriplayer.core.api.bili.BiliClient
+import moe.ouom.neriplayer.ui.component.classical.recordBiliVideoBrowse
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.R
@@ -176,8 +183,12 @@ import moe.ouom.neriplayer.core.api.youtube.YouTubeMusicParser
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.util.media.fastScrollableImageRequest
 import moe.ouom.neriplayer.util.format.formatPlayCount
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
 import moe.ouom.neriplayer.util.platform.BiliExternalTarget
+import moe.ouom.neriplayer.util.platform.YouTubeExternalNavigator
+import moe.ouom.neriplayer.util.platform.YouTubeExternalTarget
 import moe.ouom.neriplayer.util.platform.biliOpenActionLabel
 import moe.ouom.neriplayer.util.platform.rememberBiliExternalAppPreference
 import kotlin.math.ceil
@@ -281,6 +292,8 @@ fun HomeScreen(
     val classical = ClassicalLowPower.enabled
     val musicUpdates = if (classical) rememberMusicUpdates(offlineMode) else null
     val history by AppContainer.playHistoryRepo.historyFlow.collectAsStateWithLifecycle()
+    val remote by MovPlayback.remote.collectAsStateWithLifecycle()
+    val handoff = remote.takeUnless { offlineMode || !showContinueCard }
     val currentClassicalSong = if (classical) {
         val playing by PlayerManager.isPlayingFlow.collectAsStateWithLifecycle()
         val currentSong by PlayerManager.currentSongFlow.collectAsStateWithLifecycle()
@@ -330,7 +343,10 @@ fun HomeScreen(
         val entries = visibleLibraryUsageEntries(usageEntries, showLocalArtists)
         if (classical) classicalRecentBrowsingEntries(entries, currentClassicalSong) else entries
     }
-    var browsedParent by remember { mutableStateOf<UsageEntry?>(null) }
+    var homeLookup by remember { mutableStateOf<Job?>(null) }
+    var homeParts by remember { mutableStateOf<BiliClient.VideoBasicInfo?>(null) }
+    var homeCover by remember { mutableStateOf<String?>(null) }
+    var closeUpdates by remember { mutableStateOf<(() -> Unit)?>(null) }
     val hasLocalUsage = remember(visibleUsageEntries) {
         visibleUsageEntries.any {
             it.source == PlaylistUsageRepository.SOURCE_LOCAL ||
@@ -393,19 +409,60 @@ fun HomeScreen(
             }
     }
     val scope = rememberCoroutineScope()
-    browsedParent?.let { entry ->
-        entry.browseId?.let { bv ->
-            moe.ouom.neriplayer.ui.component.classical.BiliVideoPartsSheet(
-                bvid = bv,
-                fallbackTitle = entry.name,
-                cover = entry.picUrl,
-                preferredCid = null,
-                onDismiss = { browsedParent = null },
-                onPlay = { song -> browsedParent = null; onSongPlayPreservingQueue(song) },
-                snackbarHostState = snackbarHostState,
-                feedbackScope = scope
-            )
+    fun playHomeSong(song: SongItem) {
+        homeLookup?.cancel()
+        homeParts = null
+        closeUpdates?.invoke()
+        closeUpdates = null
+        onSongPlayPreservingQueue(song)
+    }
+
+    fun browseHomeVideo(bvid: String, cover: String?, onPlayed: (() -> Unit)? = null) {
+        homeLookup?.cancel()
+        closeUpdates = onPlayed
+        homeLookup = scope.launch {
+            val action = try {
+                resolveHomeBiliAction(bvid, cover, sharedBiliVideoInfoCache) { id ->
+                    withContext(Dispatchers.IO) { PlayerManager.biliClient.getVideoBasicInfoByBvid(id) }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                HomeBiliAction.Unavailable
+            }
+            ensureActive()
+            when (action) {
+                is HomeBiliAction.Play -> {
+                    onPlayed?.invoke()
+                    closeUpdates = null
+                    // The multi-part sheet records its own visit. Direct playback never opens it.
+                    AppContainer.launchBackgroundIo { recordBiliVideoBrowse(action.info, cover) }
+                    onSongPlayPreservingQueue(action.song)
+                }
+                is HomeBiliAction.Pick -> {
+                    homeCover = cover
+                    homeParts = action.info
+                }
+                HomeBiliAction.Unavailable -> {
+                    closeUpdates = null
+                    snackbarHostState.showNeriSnackbar(appContext.getString(R.string.bili_get_parts_failed))
+                }
+            }
         }
+    }
+
+    homeParts?.let { info ->
+        moe.ouom.neriplayer.ui.component.classical.BiliVideoPartsSheet(
+            bvid = info.bvid,
+            fallbackTitle = info.title,
+            cover = homeCover,
+            preferredCid = null,
+            onDismiss = { homeParts = null; closeUpdates = null },
+            onPlay = ::playHomeSong,
+            snackbarHostState = snackbarHostState,
+            feedbackScope = scope,
+            resolvedInfo = info,
+        )
     }
     val showContinue = shouldShowHomeContinueSection(
         showContinueCard = showContinueCard,
@@ -459,7 +516,7 @@ fun HomeScreen(
     }
 
     val hasVisibleSections =
-            classical || showContinue || (showOnlineFeeds && (showNeteaseTrending || showNeteaseRadar || showRecommendedCard || isInternational))
+            handoff != null || classical || showContinue || (showOnlineFeeds && (showNeteaseTrending || showNeteaseRadar || showRecommendedCard || isInternational))
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -564,6 +621,11 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (handoff != null) {
+                        item(key = registerGridItemKey("home:handoff"), span = { GridItemSpan(maxLineSpan) }) {
+                            PlaybackHandoffCard(handoff)
+                        }
+                    }
                     if (classical) {
                         if (musicUpdates != null) {
                             item(
@@ -572,9 +634,17 @@ fun HomeScreen(
                             ) {
                                 MusicUpdatesShelf(
                                     vm = musicUpdates,
-                                    onPlay = onSongPlayPreservingQueue,
-                                    snackbarHostState = snackbarHostState,
-                                    feedbackScope = scope
+                                    offline = offlineMode,
+                                    onPlayBatch = { songs ->
+                                        homeLookup?.cancel()
+                                        closeUpdates = null
+                                        onSongClick(songs, 0)
+                                    },
+                                    showingParts = homeParts != null,
+                                    onPlay = ::playHomeSong,
+                                    onBrowse = { video, onPlayed ->
+                                        browseHomeVideo(video.bvid, video.coverUrl, onPlayed)
+                                    }
                                 )
                             }
                         }
@@ -601,7 +671,7 @@ fun HomeScreen(
                                 )
                             } else {
                                 ClassicalRecentShelf(recentWorks, offlineMode) { song ->
-                                    onSongPlayPreservingQueue(song)
+                                    playHomeSong(song)
                                 }
                             }
                         }
@@ -630,7 +700,7 @@ fun HomeScreen(
                                         if (classical && entry.source == PlaylistUsageRepository.SOURCE_BILI_VIDEO &&
                                             !entry.browseId.isNullOrBlank()
                                         ) {
-                                            browsedParent = entry
+                                            browseHomeVideo(entry.browseId, entry.picUrl)
                                         } else {
                                             onOpenRecent(entry)
                                         }
@@ -1285,12 +1355,21 @@ private fun SongRowMini(
                 .weight(1f)
                 .padding(end = 4.dp)
         ) {
-            Text(
-                text = song.displayName(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = song.displayName(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                song.neteaseAccessTag()?.let { tag ->
+                    NeteaseVipBadge(tag = tag)
+                }
+            }
             Text(
                 text = listOfNotNull(
                     song.displayArtist().takeIf { it.isNotBlank() },
@@ -1389,6 +1468,25 @@ private fun SongRowMini(
                                 context = context,
                                 target = biliTarget,
                                 preference = biliExternalApp
+                            )
+                        }
+                    )
+                }
+                val youtubeTarget = remember(song) { YouTubeExternalTarget.fromSong(song) }
+                if (youtubeTarget != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.youtube_open_in_youtube)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            YouTubeExternalNavigator.open(
+                                context = context,
+                                target = youtubeTarget
                             )
                         }
                     )

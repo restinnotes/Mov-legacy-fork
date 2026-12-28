@@ -832,7 +832,7 @@ internal object PlayerLyricsProvider {
                 )
             }
 
-            if (song.album.startsWith(biliSourceTag)) {
+            if (song.channelId == "qq" || song.album.startsWith(biliSourceTag)) {
                 return@withContext when (song.matchedLyricSource) {
                     MusicPlatform.CLOUD_MUSIC -> {
                         val matchedId = song.matchedSongId?.toLongOrNull()
@@ -904,7 +904,7 @@ internal object PlayerLyricsProvider {
                 return@withContext emptyList()
             }
 
-            if (song.album.startsWith(biliSourceTag)) {
+            if (song.channelId == "qq" || song.album.startsWith(biliSourceTag)) {
                 return@withContext when (song.matchedLyricSource) {
                     MusicPlatform.CLOUD_MUSIC -> {
                         val matchedId = song.matchedSongId?.toLongOrNull()
@@ -1030,6 +1030,7 @@ internal object PlayerLyricsProvider {
             }
 
             val platformLyrics = when {
+                song.channelId == "qq" && song.matchedLyricSource == null -> emptyList()
                 song.album.startsWith(biliSourceTag) -> emptyList()
                 song.matchedLyricSource == MusicPlatform.QQ_MUSIC -> emptyList()
                 song.matchedLyricSource == MusicPlatform.CLOUD_MUSIC -> {

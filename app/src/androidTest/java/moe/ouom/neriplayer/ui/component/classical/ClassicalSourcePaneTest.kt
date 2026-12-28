@@ -121,6 +121,29 @@ class ClassicalSourcePaneTest {
         compose.runOnIdle { assertEquals(listOf("10", "11"), requested) }
     }
 
+    @Test fun portraitPagerSharesOneRequestEvenWhileTheResultIsPending() {
+        val vm = ClassicalSourceViewModel(BiliSourceRepository(Api()))
+        val result = CompletableDeferred<BiliPartChapters>()
+        var reads = 0
+        compose.setContent {
+            LaunchedEffect(first) { vm.onSongChanged(first) }
+            MaterialTheme {
+                val chapters = rememberPlayingChapters(first, active = true, offlineMode = false) {
+                    reads++
+                    result.await()
+                }
+                ClassicalSourcePane(vm, first, false, true, {}, {},
+                    loadChapters = { reads++; result.await() }, chapters = chapters)
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(1, reads)
+            result.complete(publishedChapters())
+        }
+        compose.onNodeWithText(context.getString(R.string.classical_chapters)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, reads) }
+    }
+
     @Test fun delayedChaptersAreVisibleAtTheTopWithoutScrollingPastTheIntro() {
         val vm = ClassicalSourceViewModel(BiliSourceRepository(Api(extraComments = 24)))
         val result = CompletableDeferred<BiliPartChapters>()

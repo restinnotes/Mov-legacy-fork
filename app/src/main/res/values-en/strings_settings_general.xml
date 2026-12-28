@@ -8,14 +8,14 @@
     <string name="settings_search_result_context">%1$s · %2$s</string>
     <string name="settings_general">General</string>
     <string name="settings_general_desc">Language, haptics, and global behavior</string>
-    <string name="settings_accounts_desc">Manage NetEase, Bilibili, and YouTube sign-in states</string>
+    <string name="settings_accounts_desc">Manage sign-in for music and video platforms</string>
     <string name="settings_personalization">Personalization</string>
     <string name="settings_network">Network</string>
     <string name="settings_bypass_proxy">Bypass Proxy</string>
     <string name="settings_bypass_proxy_desc">Ignore system proxy</string>
     <string name="settings_restart_hint">May need to restart app for best effect</string>
     <string name="settings_expand_network">Network and proxy options</string>
-    <string name="settings_about_desc">Version, project home, and developer mode</string>
+    <string name="settings_about_desc">Help, privacy, version and project home</string>
     <string name="settings_always_record_logs">Always Record Logs</string>
     <string name="settings_always_record_logs_desc">Record runtime logs continuously</string>
     <string name="settings_explore_search_history">Explore Search History</string>
@@ -76,7 +76,7 @@
     <string name="settings_display_desc">Control cover, lyrics, and background display.</string>
     <string name="settings_home_hidden_notice">All home cards are hidden, so Home will disappear from the bottom bar.</string>
     <string name="settings_playback">Playback Settings</string>
-    <string name="settings_playback_expand">Fades, progress memory, and audio output</string>
+    <string name="settings_playback_expand">Playback behavior, resume position and audio output</string>
     <string name="settings_playback_section_behavior">Playback Behavior</string>
     <string name="settings_playback_section_behavior_desc">Control playback state, progress memory, and disconnect handling.</string>
     <string name="settings_playback_section_audio_output">Audio Output</string>

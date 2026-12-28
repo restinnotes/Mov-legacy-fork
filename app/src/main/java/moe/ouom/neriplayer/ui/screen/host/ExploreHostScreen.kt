@@ -89,6 +89,7 @@ import moe.ouom.neriplayer.util.media.CoverArtColorCache
 // 探索页选中项
 internal sealed class ExploreSelectedItem {
     data class Netease(val playlist: PlaylistSummary) : ExploreSelectedItem()
+    data class NeteaseAlbum(val album: AlbumSummary) : ExploreSelectedItem()
     data class NeteaseArtist(val artist: NeteaseArtistSummary) : ExploreSelectedItem()
     data class NeteaseArtistAlbum(
         val artist: NeteaseArtistSummary,
@@ -420,6 +421,10 @@ internal fun ExploreHostScreen(
                                         ExploreSelectedItem.YouTubeMusicCreator(creator)
                                     )
                                 },
+                                onNeteaseAlbumClick = { album ->
+                                    captureExploreScrollPosition()
+                                    openExploreSelectedItem(ExploreSelectedItem.NeteaseAlbum(album))
+                                },
                                 onNeteaseArtistClick = { artist ->
                                     captureExploreScrollPosition()
                                     openExploreSelectedItem(ExploreSelectedItem.NeteaseArtist(artist))
@@ -444,6 +449,15 @@ internal fun ExploreHostScreen(
                                             neteasePlaylistSourceRoute(current.playlist)
                                         )
                                     },
+                                    offlineMode = offlineMode
+                                )
+                            }
+
+                            is ExploreSelectedItem.NeteaseAlbum -> {
+                                NeteaseAlbumDetailScreen(
+                                    album = current.album,
+                                    onBack = ::closeSelectedDetail,
+                                    onSongClick = onSongClick,
                                     offlineMode = offlineMode
                                 )
                             }

@@ -36,6 +36,8 @@ import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayFields
 import moe.ouom.neriplayer.core.classical.movRecordingSource
 import moe.ouom.neriplayer.data.local.media.displayAlbum
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.platform.netease.neteaseAccessTag
+import moe.ouom.neriplayer.ui.component.NeteaseVipBadge
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingArtwork
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingLeadingColumn
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
@@ -142,6 +144,9 @@ internal fun SmartPlaylistDetailTrackRow(
                 line = rowText,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 source = if (compact) MovRecordingSource.UNKNOWN else source,
+                endContent = song.neteaseAccessTag()?.let { tag ->
+                    { NeteaseVipBadge(tag = tag) }
+                },
             )
         }
     }

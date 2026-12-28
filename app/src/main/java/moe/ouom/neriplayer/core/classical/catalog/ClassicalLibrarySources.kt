@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.core.api.bili.biliBvidOrNull
 import moe.ouom.neriplayer.core.api.bili.biliPlaybackCidOrNull
 import moe.ouom.neriplayer.core.api.bili.buildBiliSongAlbum
+import moe.ouom.neriplayer.core.api.bili.pageTitle
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.core.download.toPlaybackSongItem
@@ -140,7 +141,7 @@ internal suspend fun verifyClassicalLibrarySource(
                 data.optInt("is_preview") != 0, response.timeLengthMs, page.durationSec,
                 urls.any { it.startsWith("https://", ignoreCase = true) })) return@withContext null
         // Keep root identity stable and pin what was actually verified. Retain raw uploader, not a performer.
-        song.copy(name = if (cid == null) info.title else page.part,
+        song.copy(name = info.pageTitle(page),
             artist = info.ownerName, originalName = null, originalArtist = null,
             durationMs = page.durationSec * 1000L, coverUrl = info.coverUrl,
             album = buildBiliSongAlbum(cid = cid, bvid = bv, videoTitle = info.title,

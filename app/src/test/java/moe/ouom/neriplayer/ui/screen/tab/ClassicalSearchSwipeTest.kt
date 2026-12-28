@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.ui.screen.tab
 import moe.ouom.neriplayer.data.search.ClassicalDefaultSearchMode.AGGREGATE
 import moe.ouom.neriplayer.data.search.ClassicalDefaultSearchMode.BILIBILI
 import moe.ouom.neriplayer.data.search.ClassicalDefaultSearchMode.NETEASE
+import moe.ouom.neriplayer.data.search.ClassicalDefaultSearchMode.QQ
 import moe.ouom.neriplayer.data.search.ClassicalDefaultSearchMode.YOUTUBE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,9 +18,10 @@ class ClassicalSearchSwipeTest {
     }
 
     @Test fun youtubeParticipatesOnlyWhenAvailable() {
-        assertEquals(YOUTUBE, classicalSearchSwipeTarget(NETEASE, true, -40f, 40f))
-        assertEquals(NETEASE, classicalSearchSwipeTarget(YOUTUBE, true, 40f, 40f))
-        assertNull(classicalSearchSwipeTarget(NETEASE, false, -40f, 40f))
+        assertEquals(QQ, classicalSearchSwipeTarget(NETEASE, true, -40f, 40f))
+        assertEquals(YOUTUBE, classicalSearchSwipeTarget(QQ, true, -40f, 40f))
+        assertEquals(QQ, classicalSearchSwipeTarget(YOUTUBE, true, 40f, 40f))
+        assertNull(classicalSearchSwipeTarget(QQ, false, -40f, 40f))
         assertNull(classicalSearchSwipeTarget(YOUTUBE, false, 40f, 40f))
     }
 

@@ -8,6 +8,7 @@ import moe.ouom.neriplayer.core.api.bili.biliVideoTitleOrNull
 import moe.ouom.neriplayer.core.classical.catalog.ContentKind
 import moe.ouom.neriplayer.core.classical.catalog.RecordingRecognition
 import moe.ouom.neriplayer.core.classical.playlists.inferNaturalPartOrder
+import moe.ouom.neriplayer.core.download.storage.ROOT_DIR_NAME
 import moe.ouom.neriplayer.data.local.media.LocalSongSupport
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.stableKey
@@ -32,11 +33,17 @@ data class LocalTrackGroup(
 object LocalTrackOrganizer {
     private val placeholderAlbums = setOf(
         LocalSongSupport.LOCAL_ALBUM_IDENTITY.lowercase(Locale.ROOT),
+        ROOT_DIR_NAME.lowercase(Locale.ROOT),
+        "neriplayer",
         "本地文件",
         "local files",
         "unknown album",
         "未知专辑",
         "<unknown>"
+    )
+    private val placeholderFolders = setOf(
+        ROOT_DIR_NAME.lowercase(Locale.ROOT),
+        "neriplayer"
     )
     private val discPattern = Regex(
         """(?i)(?:^|[\s\[\(【（\-_/])(?:cd|disc|disk)\s*#?\s*(\d{1,2})(?!\d)"""
@@ -99,10 +106,16 @@ object LocalTrackOrganizer {
     }
 
     fun folderDisplayName(song: SongItem): String? {
+        val channel = song.channelId?.trim()
+        if (!channel.isNullOrEmpty() && !channel.equals("local", ignoreCase = true)) {
+            return null
+        }
         val path = song.localFilePath?.trim().orEmpty()
         if (path.isNotEmpty()) {
             val parent = runCatching { File(path).parentFile?.name }.getOrNull()?.trim()
-            if (!parent.isNullOrEmpty()) return parent
+            if (!parent.isNullOrEmpty() && parent.lowercase(Locale.ROOT) !in placeholderFolders) {
+                return parent
+            }
         }
         return null
     }
@@ -182,8 +195,9 @@ object LocalTrackOrganizer {
         val entries = songs.map { song ->
             val key = song.stableKey()
             val album = meaningfulAlbumTitle(song)
-            val folder = folderSortPath(song)
-            val groupKey = album ?: folder.orEmpty()
+            val folderLabel = folderDisplayName(song)
+            val folder = if (folderLabel != null) folderSortPath(song) else null
+            val groupKey = album ?: folderLabel.orEmpty()
             val discTrack = extractDiscAndTrack(song, hints[key])
             Entry(
                 song = song,

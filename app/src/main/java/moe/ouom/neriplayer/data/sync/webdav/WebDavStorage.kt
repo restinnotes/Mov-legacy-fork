@@ -11,6 +11,21 @@ import moe.ouom.neriplayer.data.config.WebDavSyncConfigSnapshot
 import moe.ouom.neriplayer.core.logging.NPLogger
 import moe.ouom.neriplayer.data.sync.DEFAULT_SYNC_AUTO_ENABLED
 
+enum class SyncIssue {
+    NETWORK, AUTH, RECOVERY, FAILED, PENDING;
+
+    companion object {
+        internal fun from(error: Throwable) = when (error) {
+            is WebDavAuthException -> AUTH
+            is MovKeyException -> RECOVERY
+            is java.net.UnknownHostException, is java.net.SocketException,
+            is java.net.SocketTimeoutException, is javax.net.ssl.SSLException,
+            is java.io.InterruptedIOException -> NETWORK
+            else -> FAILED
+        }
+    }
+}
+
 class WebDavStorage(private val context: Context) {
     private val encryptedPrefs: SharedPreferences = openEncryptedPrefsWithRecovery()
 
@@ -20,9 +35,52 @@ class WebDavStorage(private val context: Context) {
         private const val KEY_BASE_PATH = "base_path"
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD = "password"
+        private const val KEY_SYNC_ISSUE = "last_sync_issue"
+        private const val KEY_SYNC_ISSUE_TIME = "last_sync_issue_time"
         private const val KEY_LAST_SYNC_TIME = "last_sync_time"
         private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
         private const val KEY_LAST_REMOTE_FINGERPRINT = "last_remote_fingerprint"
+    }
+
+    init {
+        val previous = encryptedPrefs.getString(KEY_SERVER_URL, null)
+        if (previous != null && previous != MOV_CLOUD_SERVER_URL && canonicalSyncOrigin(previous) == MOV_CLOUD_SERVER_URL) {
+            encryptedPrefs.edit { putString(KEY_SERVER_URL, MOV_CLOUD_SERVER_URL) }
+        }
+    }
+
+    internal fun recoveryCode(): String? = encryptedPrefs.getString("mov.recovery", null)
+    internal fun requiredKeyId(): String? = encryptedPrefs.getString("mov.required", null)
+    internal fun isHandoffEnabled() = encryptedPrefs.getBoolean("mov.handoff", false)
+    internal fun isLocked() = encryptedPrefs.getBoolean("mov.locked", true)
+
+    internal fun setHandoffEnabled(enabled: Boolean) {
+        encryptedPrefs.edit { putBoolean("mov.handoff", enabled) }
+        MovPlayback.configurationChanged()
+    }
+
+    internal fun setRecoveryCode(code: String) {
+        val id = MovEnvelope.keyId(code)
+        if (requiredKeyId()?.let { it != id } == true) throw MovKeyException()
+        encryptedPrefs.edit(commit = true) {
+            putString("mov.recovery", code)
+            putBoolean("mov.locked", true)
+        }
+        MovPlayback.configurationChanged()
+    }
+
+    internal fun lockForRecovery() {
+        encryptedPrefs.edit { putBoolean("mov.locked", true) }
+        MovPlayback.configurationChanged()
+    }
+
+    internal fun verifiedSnapshot(code: String?) {
+        if (code != recoveryCode()) return
+        encryptedPrefs.edit {
+            putBoolean("mov.locked", false)
+            putString("mov.required", code?.let(MovEnvelope::keyId))
+        }
+        MovPlayback.configurationChanged()
     }
 
     private fun openEncryptedPrefsWithRecovery(): SharedPreferences {
@@ -68,14 +126,22 @@ class WebDavStorage(private val context: Context) {
         serverUrl: String,
         username: String,
         password: String,
-        basePath: String
+        basePath: String,
+        recovery: String? = null,
+        requiredId: String? = null,
+        handoff: Boolean = false
     ) {
-        encryptedPrefs.edit {
+        encryptedPrefs.edit(commit = true) {
+            clear()
+            putString("mov.recovery", recovery)
+            putString("mov.required", requiredId)
+            putBoolean("mov.handoff", handoff)
             putString(KEY_SERVER_URL, normalizeServerUrl(serverUrl))
             putString(KEY_BASE_PATH, normalizeBasePath(basePath))
             putString(KEY_USERNAME, username)
             putString(KEY_PASSWORD, password)
         }
+        MovPlayback.configurationChanged()
     }
 
     fun getServerUrl(): String? = encryptedPrefs.getString(KEY_SERVER_URL, null)
@@ -92,13 +158,32 @@ class WebDavStorage(private val context: Context) {
     }
 
     fun saveLastSyncTime(timestamp: Long) {
-        encryptedPrefs.edit { putLong(KEY_LAST_SYNC_TIME, timestamp) }
+        encryptedPrefs.edit {
+            putLong(KEY_LAST_SYNC_TIME, timestamp)
+            remove(KEY_SYNC_ISSUE)
+            remove(KEY_SYNC_ISSUE_TIME)
+        }
     }
+
+    fun recordIssue(issue: SyncIssue) {
+        encryptedPrefs.edit {
+            putString(KEY_SYNC_ISSUE, issue.name)
+            putLong(KEY_SYNC_ISSUE_TIME, System.currentTimeMillis())
+        }
+    }
+
+    fun lastIssue(): SyncIssue? {
+        val name = encryptedPrefs.getString(KEY_SYNC_ISSUE, null)
+        return SyncIssue.entries.find { it.name == name }
+    }
+
+    fun issueTime() = encryptedPrefs.getLong(KEY_SYNC_ISSUE_TIME, 0L)
 
     fun getLastSyncTime(): Long = encryptedPrefs.getLong(KEY_LAST_SYNC_TIME, 0L)
 
     fun setAutoSyncEnabled(enabled: Boolean) {
         encryptedPrefs.edit { putBoolean(KEY_AUTO_SYNC_ENABLED, enabled) }
+        MovPlayback.configurationChanged()
     }
 
     fun isAutoSyncEnabled(): Boolean =
@@ -119,6 +204,7 @@ class WebDavStorage(private val context: Context) {
 
     fun clearAll() {
         encryptedPrefs.edit { clear() }
+        MovPlayback.configurationChanged()
     }
 
     fun snapshot(): WebDavSyncConfigSnapshot {
@@ -133,11 +219,7 @@ class WebDavStorage(private val context: Context) {
 
     fun restore(snapshot: WebDavSyncConfigSnapshot) {
         encryptedPrefs.edit {
-            remove(KEY_SERVER_URL)
-            remove(KEY_BASE_PATH)
-            remove(KEY_USERNAME)
-            remove(KEY_PASSWORD)
-            remove(KEY_AUTO_SYNC_ENABLED)
+            clear()
 
             val normalizedServerUrl = normalizeServerUrl(snapshot.serverUrl)
             val normalizedBasePath = normalizeBasePath(snapshot.basePath)
@@ -147,9 +229,10 @@ class WebDavStorage(private val context: Context) {
             if (snapshot.password.isNotBlank()) putString(KEY_PASSWORD, snapshot.password)
             putBoolean(KEY_AUTO_SYNC_ENABLED, snapshot.autoSyncEnabled)
         }
+        MovPlayback.configurationChanged()
     }
 
-    private fun normalizeServerUrl(serverUrl: String): String = serverUrl.trim().trimEnd('/')
+    private fun normalizeServerUrl(serverUrl: String): String = canonicalSyncOrigin(serverUrl)
 
     private fun normalizeBasePath(basePath: String): String = basePath.trim().trim('/')
 

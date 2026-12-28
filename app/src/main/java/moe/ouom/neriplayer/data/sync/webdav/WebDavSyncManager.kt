@@ -25,7 +25,9 @@ package moe.ouom.neriplayer.data.sync.webdav
 
 
 import android.content.Context
-import android.os.Build
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.R
@@ -108,6 +110,10 @@ class WebDavSyncManager private constructor(context: Context) {
         }
     }
 
+    data class SyncProgress(val running: Boolean = false, val completed: Long = 0)
+    private val syncProgress = MutableStateFlow(SyncProgress())
+    val progress = syncProgress.asStateFlow()
+
     suspend fun performSync(): Result<SyncResult> = withContext(Dispatchers.IO) {
         val localizedContext = LanguageManager.applyLanguage(appContext)
         if (!playlistRepo.awaitInitialized()) {
@@ -125,30 +131,74 @@ class WebDavSyncManager private constructor(context: Context) {
         }
 
         try {
+            val account = webDavStorage.snapshot()
+            val key = webDavStorage.recoveryCode()
+            syncProgress.value = SyncProgress(true, syncProgress.value.completed)
+            syncLocked(localizedContext).onFailure { error ->
+                if (error !is CancellationException && webDavStorage.isConfigured() &&
+                    account == webDavStorage.snapshot() && key == webDavStorage.recoveryCode()
+                ) webDavStorage.recordIssue(SyncIssue.from(error))
+            }
+        } finally {
+            syncProgress.value = SyncProgress(false, syncProgress.value.completed + 1)
+            SyncCoordinator.unlock()
+        }
+    }
+
+    private suspend fun syncLocked(localizedContext: Context): Result<SyncResult> {
+        return try {
             val remoteUrl = webDavStorage.getRemoteFileUrl()
             val username = webDavStorage.getUsername()
             val password = webDavStorage.getPassword()
             if (remoteUrl == null || username == null || password == null) {
-                return@withContext Result.failure(
+                return Result.failure(
                     IllegalStateException(localizedContext.getString(R.string.webdav_not_configured))
                 )
             }
 
             val apiClient = WebDavApiClient(appContext, username, password)
+            val official = webDavStorage.getServerUrl() == MOV_CLOUD_SERVER_URL
+            val key = if (official) webDavStorage.recoveryCode() else null
+            if (official && key == null && webDavStorage.requiredKeyId() != null) {
+                return Result.failure(MovKeyException())
+            }
+            fun sameAccount() = webDavStorage.getUsername() == username &&
+                webDavStorage.getPassword() == password && webDavStorage.getRemoteFileUrl() == remoteUrl &&
+                (!official || key == webDavStorage.recoveryCode())
+            var needsEncryption = false
+            fun decode(content: ByteArray): ByteArray {
+                if (!official) return content
+                val encrypted = MovEnvelope.sealed(content)
+                needsEncryption = key != null && !encrypted
+                if (encrypted) {
+                    try {
+                        return MovEnvelope.open(content, username, key)
+                    } catch (e: MovKeyException) {
+                        if (sameAccount()) webDavStorage.lockForRecovery()
+                        throw e
+                    }
+                }
+                if (webDavStorage.requiredKeyId() != null) throw MovKeyException()
+                return content
+            }
             val startMutationVersion = storage.getSyncMutationVersion()
             val localData = sanitizeSyncData(buildLocalSyncData(localizedContext))
             val remoteSnapshotResult = fetchRemoteSnapshot(
+                decode = ::decode,
                 apiClient = apiClient,
                 remoteUrl = remoteUrl
             )
             if (remoteSnapshotResult.isFailure) {
-                return@withContext Result.failure(
+                return Result.failure(
                     remoteSnapshotResult.exceptionOrNull()
                         ?: IOException(localizedContext.getString(R.string.webdav_sync_failed_message))
                 )
             }
 
             val remoteSnapshot = remoteSnapshotResult.getOrThrow()
+            if (official && remoteSnapshot == null && webDavStorage.requiredKeyId() != null) {
+                return Result.failure(IOException("找不到原加密快照，已停止同步。"))
+            }
             val lastRemoteFingerprint = webDavStorage.getLastRemoteFingerprint()
             val isFirstSync = lastRemoteFingerprint == null
             val remoteHasChanged = remoteSnapshot != null &&
@@ -170,7 +220,7 @@ class WebDavSyncManager private constructor(context: Context) {
                     }
                 },
                 hasMeaningfulChange = { remoteData, mergeResult ->
-                    remoteData == null || hasDataChanged(remoteData, mergeResult.mergedData)
+                    remoteData == null || needsEncryption || hasDataChanged(remoteData, mergeResult.mergedData)
                 },
                 upload = { mergeResult, version ->
                     if (storage.getSyncMutationVersion() != startMutationVersion) {
@@ -178,7 +228,12 @@ class WebDavSyncManager private constructor(context: Context) {
                             LocalSyncMutationConflictException("Local state changed during WebDAV sync")
                         )
                     }
+                    if (!sameAccount()) return@execute Result.failure(IOException("同步配置已变更"))
+                    if (official && version.createOnly && webDavStorage.requiredKeyId() != null) {
+                        return@execute Result.failure(IOException("找不到原加密快照，已停止同步。"))
+                    }
                     uploadLocalData(
+                        encode = { if (key == null) it else MovEnvelope.seal(it, username, key) },
                         apiClient = apiClient,
                         remoteUrl = remoteUrl,
                         data = mergeResult.mergedData,
@@ -187,6 +242,7 @@ class WebDavSyncManager private constructor(context: Context) {
                 },
                 refetch = {
                     fetchRemoteSnapshot(
+                        decode = ::decode,
                         apiClient = apiClient,
                         remoteUrl = remoteUrl
                     ).map { snapshot ->
@@ -208,26 +264,29 @@ class WebDavSyncManager private constructor(context: Context) {
             if (uploadResolutionResult.isFailure) {
                 val error = uploadResolutionResult.exceptionOrNull()
                 if (error is LocalSyncMutationConflictException) {
+                    if (sameAccount()) webDavStorage.recordIssue(SyncIssue.PENDING)
                     WebDavSyncWorker.scheduleDelayedSync(
                         appContext,
                         triggerByUserAction = false,
                         markMutation = false,
                         appendToCurrentWork = true
                     )
-                    return@withContext Result.success(
+                    return Result.success(
                         SyncResult(
                             success = true,
                             message = localizedContext.getString(R.string.webdav_sync_no_change)
                         )
                     )
                 }
-                return@withContext Result.failure(
+                return Result.failure(
                     error
                         ?: Exception(localizedContext.getString(R.string.sync_upload_failed))
                 )
             }
 
+            if (!sameAccount()) return Result.failure(IOException("同步配置已变更"))
             val uploadResolution = uploadResolutionResult.getOrThrow()
+            if (official) webDavStorage.verifiedSnapshot(key)
             var localMutatedDuringSync = storage.getSyncMutationVersion() != startMutationVersion
 
             if (!localMutatedDuringSync) {
@@ -242,9 +301,11 @@ class WebDavSyncManager private constructor(context: Context) {
                 NPLogger.w(TAG, "Skip applying merged sync data because local state changed during sync")
             }
 
+            if (!sameAccount()) return Result.failure(IOException("同步配置已变更"))
             uploadResolution.remoteVersion.lastKnownFingerprint
                 ?.let(webDavStorage::saveLastRemoteFingerprint)
             if (localMutatedDuringSync) {
+                webDavStorage.recordIssue(SyncIssue.PENDING)
                 WebDavSyncWorker.scheduleDelayedSync(
                     appContext,
                     triggerByUserAction = false,
@@ -279,8 +340,6 @@ class WebDavSyncManager private constructor(context: Context) {
         } catch (e: Exception) {
             NPLogger.e(TAG, "Sync failed", e)
             Result.failure(e)
-        } finally {
-            SyncCoordinator.unlock()
         }
     }
 
@@ -1100,6 +1159,7 @@ class WebDavSyncManager private constructor(context: Context) {
     }
 
     private suspend fun fetchRemoteSnapshot(
+        decode: (ByteArray) -> ByteArray,
         apiClient: WebDavApiClient,
         remoteUrl: String
     ): Result<WebDavRemoteSnapshot?> {
@@ -1122,7 +1182,7 @@ class WebDavSyncManager private constructor(context: Context) {
 
         val remoteData = try {
             SyncDataSerializer.ensureRemoteContentSize(snapshot.content)
-            sanitizeSyncData(SyncDataSerializer.deserialize(snapshot.content))
+            sanitizeSyncData(SyncDataSerializer.deserialize(decode(snapshot.content)))
         } catch (e: Exception) {
             NPLogger.e(TAG, "Failed to parse remote data", e)
             return Result.failure(e)
@@ -1177,6 +1237,7 @@ class WebDavSyncManager private constructor(context: Context) {
     }
 
     private suspend fun uploadLocalData(
+        encode: (ByteArray) -> ByteArray,
         apiClient: WebDavApiClient,
         remoteUrl: String,
         data: SyncData,
@@ -1184,9 +1245,9 @@ class WebDavSyncManager private constructor(context: Context) {
     ): Result<WebDavRemoteVersion> {
         val localizedContext = LanguageManager.applyLanguage(appContext)
         val useDataSaver = storage.isDataSaverMode()
-        val content = SyncDataSerializer.serialize(data, useDataSaver)
+        val content = encode(SyncDataSerializer.serialize(data, useDataSaver))
         // 省流传原始 GZIP(ProtoBuf) 字节; 非省流传 UTF-8 JSON 字节
-        val mediaType = if (useDataSaver) {
+        val mediaType = if (useDataSaver || MovEnvelope.sealed(content)) {
             "application/octet-stream"
         } else {
             "application/json; charset=utf-8"
@@ -1277,13 +1338,7 @@ class WebDavSyncManager private constructor(context: Context) {
         return storage.getOrCreateDeviceId()
     }
 
-    private fun getDeviceName(): String {
-        return try {
-            "${Build.MANUFACTURER} ${Build.MODEL}"
-        } catch (_: Exception) {
-            "Unknown Device"
-        }
-    }
+    private fun getDeviceName() = "Mov. Android"
 
     private data class MergeResult(
         val mergedData: SyncData,

@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.core.api.bili.pageTitle
 import moe.ouom.neriplayer.core.api.bili.resolveBiliSong
 import moe.ouom.neriplayer.core.classical.ClassicalBiliUploaderTarget
 import moe.ouom.neriplayer.core.classical.verifiedBiliUploader
@@ -548,7 +549,7 @@ class NowPlayingViewModel : ViewModel() {
                     }
 
                     val info = OriginalSongInfo(
-                        name = resolved.pageInfo?.part ?: resolved.videoInfo.title,
+                        name = resolved.videoInfo.pageTitle(resolved.pageInfo),
                         artist = resolved.videoInfo.ownerName,
                         coverUrl = coverUrl,
                         shouldClearLyrics = true  // B站音源应该清除歌词

@@ -2,6 +2,8 @@ package moe.ouom.neriplayer.core.classical
 
 import moe.ouom.neriplayer.core.api.bili.BiliClient
 import moe.ouom.neriplayer.core.api.bili.buildBiliPartSong
+import moe.ouom.neriplayer.core.api.bili.biliPageTitle
+import moe.ouom.neriplayer.core.classical.catalog.singleBiliTitle
 import moe.ouom.neriplayer.core.api.bili.biliVideoTitleOrNull
 import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.core.api.bili.buildBiliSongAlbum
@@ -12,6 +14,17 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ClassicalPresentationTest {
+    @Test fun cachedSinglePageUsesPublicTitleRegardlessOfLengthAndOnlyForMatchingCid() {
+        val raw = org.json.JSONObject("""{"title":"Bach","parts":{"123":"long_internal_filename_1080p.mp4"}}""")
+        assertEquals("Bach", raw.singleBiliTitle("123"))
+        assertEquals("Bach", raw.singleBiliTitle(null))
+        assertEquals(null, raw.singleBiliTitle("456"))
+        raw.getJSONObject("parts").put("456", "Adagio")
+        assertEquals(null, raw.singleBiliTitle("123"))
+        assertEquals("Adagio", biliPageTitle("Bach", "Adagio", 2))
+        assertEquals("file", biliPageTitle("", "file", 1))
+    }
+
     private fun song(id: Long, bvid: String? = null, cid: Long = id) = SongItem(
         id = id,
         name = "Work $id, part $cid",
@@ -67,7 +80,7 @@ class ClassicalPresentationTest {
     @Test
     fun `saved Bilibili part labels do not change the historical recording identity`() {
         val part = BiliClient.VideoPage(100L, 4, "Finale", 60, 1920, 1080)
-        val fresh = buildBiliPartSong(part, 42L, "BV1meta", "Parent|Title", "UP", "")
+        val fresh = buildBiliPartSong(part, 42L, "BV1meta", "Parent|Title", "UP", "", pageCount = 2)
         assertEquals(buildBiliSongAlbum(100L, "BV1meta", "Parent|Title"), fresh.album)
         assertEquals("Parent Title", fresh.biliVideoTitleOrNull())
         assertEquals(song(42L, "BV1meta", 100L).stableKey(), fresh.stableKey())

@@ -40,4 +40,15 @@
     <string name="cover_preview_zoom_percent">%1$d%%</string>
     <string name="cover_preview_reset_zoom">Reset zoom</string>
     <string name="music_view_album">View Album %s</string>
+    <string name="music_view_album_generic">View Album</string>
+    <string name="music_view_artist">View Artist %s</string>
+    <string name="music_view_artist_generic">View Artist</string>
+    <string name="netease_vip_badge">VIP</string>
+    <string name="netease_paid_badge">Paid</string>
+    <string name="netease_vip_song_label">NetEase VIP Track</string>
+    <string name="netease_vip_song_desc">NetEase VIP track. Non-VIP accounts may only hear a preview or be unable to play it.</string>
+    <string name="netease_paid_album_label">NetEase Paid Album Track</string>
+    <string name="netease_paid_album_desc">NetEase paid album track. Purchasing the album is required for full playback.</string>
+    <string name="youtube_open_in_youtube">Open in YouTube</string>
+    <string name="youtube_external_open_failed">No app available to open this YouTube link</string>
 </resources>

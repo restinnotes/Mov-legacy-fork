@@ -1,5 +1,8 @@
 package moe.ouom.neriplayer.ui.screen.playlist
 
+import moe.ouom.neriplayer.core.api.bili.buildBiliSongAlbum
+import moe.ouom.neriplayer.core.classical.playlists.SmartPlaylistTrackEntry
+import moe.ouom.neriplayer.data.model.SongItem
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -104,6 +107,26 @@ class SmartPlaylistDetailRowMetadataTest {
             smartVersionRows(listOf(sharedName, sharedName2)),
         )
     }
+    @Test fun composerPageKeepsMixedWorksUnderOneSubmissionHeader() {
+        val works = listOf(null, null, "Op. 78", "Op. 108", "Op. 8", "Op. 8")
+        val parts = works.mapIndexed { index, work ->
+            val page = 18L + index
+            SmartPlaylistTrackEntry(
+                song = SongItem(
+                    id = 1L, name = "P$page", artist = "UP", albumId = 0L, durationMs = 1L, coverUrl = null,
+                    album = buildBiliSongAlbum(page, "BVFischer", "Edwin Fischer plays Brahms"),
+                ),
+                groupLabel = work,
+            )
+        }
+        val other = parts.last().copy(song = parts.last().song.copy(album = buildBiliSongAlbum(1L, "BVOther")))
+        val entries = parts + other + parts.takeLast(2)
+        val headers = smartComposerHeaderEntries(entries)
+        assertEquals(List<String?>(6) { null } + List(3) { "Op. 8" }, headers.map { it.groupLabel })
+        assertEquals(entries.map { it.song }, headers.map { it.song })
+        assertEquals(works, parts.map { it.groupLabel })
+    }
+
     @Test fun submissionHeaderBoundariesDoNotCrossComposerOrUpload() {
         assertEquals(true, smartSameSubmissionGroup("Beethoven", "bili:A", "Beethoven", "bili:A"))
         assertEquals(false, smartSameSubmissionGroup("Bach", "bili:A", "Beethoven", "bili:A"))

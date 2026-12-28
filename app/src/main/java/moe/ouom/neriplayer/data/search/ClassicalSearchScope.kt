@@ -5,7 +5,8 @@ enum class ClassicalDefaultSearchMode {
     BILIBILI,
     AGGREGATE,
     YOUTUBE,
-    NETEASE;
+    NETEASE,
+    QQ;
 
     internal fun storageName(): String = name
 
@@ -17,8 +18,9 @@ enum class ClassicalDefaultSearchMode {
 
 enum class ClassicalAggregateSource {
     BILIBILI,
-    YOUTUBE,
-    NETEASE
+    NETEASE,
+    QQ,
+    YOUTUBE
 }
 
 /** Default aggregate search covers Bilibili and NetEase; YouTube stays opt-in. */
@@ -35,12 +37,13 @@ internal fun classicalSearchModeOptions(youtubeAvailable: Boolean): List<Classic
         add(ClassicalDefaultSearchMode.AGGREGATE)
         add(ClassicalDefaultSearchMode.BILIBILI)
         add(ClassicalDefaultSearchMode.NETEASE)
+        add(ClassicalDefaultSearchMode.QQ)
         if (youtubeAvailable) add(ClassicalDefaultSearchMode.YOUTUBE)
     }
 
 internal fun classicalAggregateAvailableSources(youtubeAvailable: Boolean): Set<ClassicalAggregateSource> =
     if (youtubeAvailable) ClassicalAggregateSource.entries.toSet()
-    else defaultClassicalAggregateSources
+    else defaultClassicalAggregateSources + ClassicalAggregateSource.QQ
 
 /** Gating a source must not erase its saved choice. Bilibili is always a safe fallback. */
 internal fun resolveClassicalAggregateSources(

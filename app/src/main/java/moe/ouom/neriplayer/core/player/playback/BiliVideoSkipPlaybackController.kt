@@ -17,6 +17,7 @@ import moe.ouom.neriplayer.core.player.policy.skip.BiliVideoSkipTracker
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.sameIdentityAs
 import moe.ouom.neriplayer.data.platform.bili.BiliVideoSkipTarget
+import moe.ouom.neriplayer.data.platform.bili.BiliVideoSkipInterval
 
 private const val BILI_VIDEO_SKIP_TARGET_LOAD_MAX_ATTEMPTS = 3
 private const val BILI_VIDEO_SKIP_TARGET_LOAD_RETRY_BASE_DELAY_MS = 1_000L
@@ -139,32 +140,26 @@ internal object BiliVideoSkipPlaybackController {
         activeTrack?.takeIf { it.song.sameIdentityAs(song) }?.target
     }
 
-    fun hasConfiguredSkipIntervals(song: SongItem?): Boolean = synchronized(lock) {
-        if (song == null) return@synchronized false
-        val track = activeTrack ?: return@synchronized false
-        if (!track.song.sameIdentityAs(song)) return@synchronized false
+    fun intervalsFor(song: SongItem): List<BiliVideoSkipInterval> = synchronized(lock) {
+        val track = activeTrack ?: return@synchronized emptyList()
+        if (!track.song.sameIdentityAs(song)) return@synchronized emptyList()
         AppContainer.biliVideoSkipRepository.intervalsForPlayback(
             target = track.target,
             fallbackCid = song.biliCidOrNull(),
             fallbackBvid = song.biliBvidOrNull()
-        ).isNotEmpty()
+        )
     }
 
     fun nextSkipPosition(
         song: SongItem,
+        intervals: List<BiliVideoSkipInterval>,
         currentPositionMs: Long,
         durationMs: Long
     ): Long? = synchronized(lock) {
         val track = activeTrack ?: return@synchronized null
         if (!track.song.sameIdentityAs(song)) return@synchronized null
-        val repository = AppContainer.biliVideoSkipRepository
-        val target = track.target
         track.skipTracker.nextSkipPosition(
-            intervals = repository.intervalsForPlayback(
-                target = target,
-                fallbackCid = song.biliCidOrNull(),
-                fallbackBvid = song.biliBvidOrNull()
-            ),
+            intervals = intervals,
             currentPositionMs = currentPositionMs,
             durationMs = durationMs
         )

@@ -6,9 +6,11 @@ import moe.ouom.neriplayer.core.classical.catalog.Performer
 import moe.ouom.neriplayer.core.classical.catalog.PlayableSource
 import moe.ouom.neriplayer.core.classical.catalog.RecordingRecognition
 import moe.ouom.neriplayer.core.classical.catalog.Work
+import moe.ouom.neriplayer.data.local.media.LocalSongSupport
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.stableKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -174,5 +176,55 @@ class LocalTrackOrganizerTest {
     fun naturalCompare_ordersNumbersNumerically() {
         assertTrue(LocalTrackOrganizer.naturalCompare("Track 2", "Track 10") < 0)
         assertTrue(LocalTrackOrganizer.naturalCompare("CD 1 - 09", "CD 1 - 10") < 0)
+    }
+
+    @Test
+    fun albumOrFolderGroupLabel_hidesManagedDownloadRootAndLegacyNeriPlayerFolder() {
+        val biliDownload = SongItem(
+            id = 101L,
+            name = "Brahms Symphony No.2",
+            artist = "天霁通明",
+            album = LocalSongSupport.LOCAL_ALBUM_IDENTITY,
+            albumId = 0L,
+            durationMs = 2_500_000L,
+            coverUrl = null,
+            mediaUri = "/storage/emulated/0/Android/data/moe.ouom.neriplayer/files/Music/NeriPlayer/brahms.m4a",
+            localFileName = "brahms.m4a",
+            localFilePath = "/storage/emulated/0/Android/data/moe.ouom.neriplayer/files/Music/NeriPlayer/brahms.m4a",
+            channelId = "bilibili",
+            audioId = "BV123"
+        )
+        val customDirDownload = biliDownload.copy(
+            id = 102L,
+            channelId = "netease",
+            localFilePath = "/storage/emulated/0/Download/op131.flac"
+        )
+        val legacyLocalInNeriDir = localSong(
+            id = 103L,
+            name = "No. 1",
+            album = LocalSongSupport.LOCAL_ALBUM_IDENTITY,
+            filePath = "/storage/emulated/0/Music/NeriPlayer/01.flac"
+        )
+        val localAlbumFolder = localSong(
+            id = 104L,
+            name = "No. 2 in A Minor",
+            artist = "Alfred Cortot",
+            album = LocalSongSupport.LOCAL_ALBUM_IDENTITY,
+            filePath = "/storage/emulated/0/Music/Alfred Cortot plays Chopin/02.flac"
+        )
+
+        assertNull(LocalTrackOrganizer.folderDisplayName(biliDownload))
+        assertNull(LocalTrackOrganizer.albumOrFolderGroupLabel(biliDownload))
+        assertNull(LocalTrackOrganizer.folderDisplayName(customDirDownload))
+        assertNull(LocalTrackOrganizer.albumOrFolderGroupLabel(customDirDownload))
+        assertNull(LocalTrackOrganizer.folderDisplayName(legacyLocalInNeriDir))
+        assertNull(LocalTrackOrganizer.albumOrFolderGroupLabel(legacyLocalInNeriDir))
+        assertEquals("Alfred Cortot plays Chopin", LocalTrackOrganizer.albumOrFolderGroupLabel(localAlbumFolder))
+
+        val groups = LocalTrackOrganizer.groupByAlbumOrFolder(
+            songs = listOf(biliDownload, localAlbumFolder),
+            ungroupedTitle = "其他曲目"
+        )
+        assertEquals(listOf("Alfred Cortot plays Chopin", "其他曲目"), groups.map { it.title })
     }
 }

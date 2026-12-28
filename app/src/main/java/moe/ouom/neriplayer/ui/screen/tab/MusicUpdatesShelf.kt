@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.Tune
@@ -38,7 +39,6 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,7 +65,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import kotlinx.coroutines.CoroutineScope
 import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.core.api.bili.BiliClient.UploaderVideo
 import moe.ouom.neriplayer.core.api.bili.BiliFollow
@@ -79,7 +78,6 @@ import moe.ouom.neriplayer.data.model.SongItem
 import androidx.compose.ui.unit.sp
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalDisplayNormalizer
 import moe.ouom.neriplayer.core.classical.catalog.ClassicalMetadataLanguage
-import moe.ouom.neriplayer.ui.component.classical.BiliVideoPartsSheet
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingArtwork
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingContent
 import moe.ouom.neriplayer.ui.component.classical.MovRecordingLeadingColumn
@@ -87,7 +85,10 @@ import moe.ouom.neriplayer.ui.component.classical.rememberClassicalTitleDisplay
 import moe.ouom.neriplayer.ui.screen.ClassicalRecordingRowMetadata
 import moe.ouom.neriplayer.ui.screen.ClassicalRecordingRowText
 import moe.ouom.neriplayer.ui.screen.classicalRecordingRowText
+import moe.ouom.neriplayer.ui.screen.tab.settings.auth.SettingsBiliAuthDialogs
 import moe.ouom.neriplayer.ui.viewmodel.artist.toBiliVideoItem
+import moe.ouom.neriplayer.ui.viewmodel.auth.BiliAuthEvent
+import moe.ouom.neriplayer.ui.viewmodel.auth.BiliAuthViewModel
 import moe.ouom.neriplayer.ui.viewmodel.tab.MusicUpdates
 import moe.ouom.neriplayer.ui.viewmodel.tab.MusicUpdatesViewModel
 import moe.ouom.neriplayer.util.platform.BiliExternalNavigator
@@ -98,84 +99,113 @@ import moe.ouom.neriplayer.util.media.fastScrollableImageRequest
 import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
 
 @Composable
-internal fun rememberMusicUpdates(offline: Boolean): MusicUpdatesViewModel? {
+internal fun rememberMusicUpdates(offline: Boolean): MusicUpdatesViewModel {
     val vm: MusicUpdatesViewModel = viewModel()
     val cookies by AppContainer.biliCookieRepo.cookieFlow.collectAsStateWithLifecycle()
     val mid = cookies["DedeUserID"]?.toLongOrNull()
         ?.takeIf { !offline && it > 0 && !cookies["SESSDATA"].isNullOrBlank() } ?: 0L
-    LaunchedEffect(mid) {
-        vm.bind(mid)
-    }
-    LifecycleResumeEffect(mid) {
-        vm.bind(mid)
+    LifecycleResumeEffect(mid, offline, cookies["SESSDATA"]) {
+        vm.bind(mid, offline)
         onPauseOrDispose { }
     }
-    val state by vm.state.collectAsStateWithLifecycle()
-    // Reserve the first grid item before the resume callback. Inserting it after the first
-    // layout makes LazyVerticalGrid keep "recent" anchored above the fold on cold starts.
-    return vm.takeIf { mid > 0 && (state.account == 0L || state.account == mid) }
+    // Keep the first grid item stable while credentials load and when signed out.
+    return vm
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeBiliLogin(onDismiss: () -> Unit, onSuccess: () -> Unit) {
+    val auth: BiliAuthViewModel = viewModel(key = "home-bili-login")
+    var message by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(auth) {
+        auth.events.collect { event ->
+            when (event) {
+                is BiliAuthEvent.ShowSnack -> message = event.message
+                BiliAuthEvent.LoginSuccess -> onSuccess()
+            }
+        }
+    }
+    SettingsBiliAuthDialogs(
+        showSheet = true,
+        initialTab = 0,
+        onDismissSheet = onDismiss,
+        inlineMsg = message,
+        onInlineMsgChange = { message = it },
+        vm = auth,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MusicUpdatesShelf(
     vm: MusicUpdatesViewModel,
+    offline: Boolean,
+    onPlayBatch: (List<SongItem>) -> Unit,
     onPlay: (SongItem) -> Unit,
-    snackbarHostState: SnackbarHostState? = null,
-    feedbackScope: CoroutineScope? = null
+    showingParts: Boolean,
+    onBrowse: (UploaderVideo, () -> Unit) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val radar by vm.radar.collectAsStateWithLifecycle()
+    val needsLogin = state.account == 0L || state.loginRequired
+    var loginOpen by remember(offline) { mutableStateOf(false) }
+    var radarOpen by remember(state.account, offline) { mutableStateOf(false) }
     var all by remember(state.account) { mutableStateOf(false) }
     var choosing by remember(state.account) { mutableStateOf(false) }
-    var parts by remember(state.account) { mutableStateOf<UploaderVideo?>(null) }
     val play: (UploaderVideo) -> Unit = {
         all = false
         onPlay(it.toBiliVideoItem().toSongItem())
     }
-    val inspect: (UploaderVideo) -> Unit = { parts = it }
+    val inspect: (UploaderVideo) -> Unit = { video -> onBrowse(video) { all = false } }
     val openPicker: () -> Unit = {
         vm.ensureFollowsLoaded()
         choosing = true
     }
 
     Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                Icons.Outlined.Subscriptions,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                stringResource(R.string.mov_updates_title),
-                Modifier.weight(1f).padding(start = 8.dp),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (state.loading || state.account == 0L) {
-                CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-            } else {
-                IconButton(onClick = { vm.refresh() }) {
-                    Icon(Icons.Default.Refresh, stringResource(R.string.action_refresh))
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Subscriptions,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    stringResource(R.string.mov_updates_title),
+                    Modifier.padding(start = 8.dp),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
-            if (!state.loginRequired) {
-                IconButton(onClick = openPicker) {
-                    Icon(
-                        Icons.Outlined.Tune,
-                        contentDescription = stringResource(R.string.mov_updates_manage),
-                        tint = if (state.focusedUp != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
+            if (!offline && needsLogin) {
+                TextButton(onClick = { loginOpen = true }) { Text(stringResource(R.string.login_title)) }
+            } else if (!offline) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.loading) {
+                        CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        IconButton(onClick = { vm.refresh() }) {
+                            Icon(Icons.Default.Refresh, stringResource(R.string.action_refresh))
+                        }
+                    }
+                    IconButton(onClick = openPicker) {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = stringResource(R.string.mov_updates_manage),
+                            tint = if (state.focusedUp != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
+                    TextButton(onClick = { all = true }) { Text(stringResource(R.string.common_all)) }
                 }
-                TextButton(onClick = { all = true }) { Text(stringResource(R.string.common_all)) }
             }
         }
         state.focusedUp?.let { up ->
@@ -195,9 +225,11 @@ internal fun MusicUpdatesShelf(
             }
         }
         val message = when {
+            offline -> R.string.offline_mode_bottom_hint
+            state.account == 0L -> R.string.mov_updates_signed_out
             state.loginRequired -> R.string.mov_updates_expired
             state.failed && state.videos.isEmpty() -> R.string.mov_updates_failed
-            state.loading || state.account == 0L -> null
+            state.loading -> null
             state.videos.isEmpty() -> R.string.mov_updates_empty
             else -> null
         }
@@ -209,22 +241,106 @@ internal fun MusicUpdatesShelf(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        state.videos.take(3).forEach { entry ->
+        if (!offline && !needsLogin) state.videos.take(3).forEach { entry ->
             UpdateRow(entry.video, entry.partitionName, inspect, play)
         }
+
+        val openRadar = {
+            radarOpen = true
+            if (radar.videos.isEmpty()) vm.refreshRadar()
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Outlined.Explore,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                stringResource(R.string.mov_radar_title),
+                Modifier.padding(start = 8.dp).weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (!offline) {
+                TextButton(onClick = openRadar) {
+                    Text(stringResource(if (radar.videos.isEmpty()) R.string.mov_radar_browse else R.string.common_all))
+                }
+            }
+        }
+        if (!offline && radar.videos.isNotEmpty()) {
+            radar.videos.take(2).forEach { UpdateRow(it, "", inspect, play) }
+        } else {
+            Text(
+                stringResource(if (offline) R.string.offline_mode_bottom_hint else R.string.mov_radar_source),
+                Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
-    val video = parts
     when {
-        video != null -> BiliVideoPartsSheet(
-            bvid = video.bvid,
-            fallbackTitle = video.title,
-            cover = video.coverUrl,
-            preferredCid = null,
-            onDismiss = { parts = null },
-            onPlay = { parts = null; all = false; onPlay(it) },
-            snackbarHostState = snackbarHostState,
-            feedbackScope = feedbackScope,
+        loginOpen -> HomeBiliLogin(
+            onDismiss = { loginOpen = false },
+            onSuccess = {
+                loginOpen = false
+                if (vm.state.value.loginRequired) vm.refresh()
+            },
         )
+        radarOpen && !showingParts -> ModalBottomSheet(
+            onDismissRequest = { radarOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.mov_radar_title),
+                        Modifier.weight(1f).padding(start = 8.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    if (radar.videos.isNotEmpty()) {
+                        TextButton(onClick = {
+                            radarOpen = false
+                            onPlayBatch(radar.videos.map { it.toBiliVideoItem().toSongItem() })
+                        }) { Text(stringResource(R.string.player_play_all)) }
+                    }
+                    if (radar.expired) {
+                        TextButton(onClick = {
+                            radarOpen = false
+                            loginOpen = true
+                        }) { Text(stringResource(R.string.login_title)) }
+                    } else if (radar.loading) {
+                        CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = vm::refreshRadar) {
+                            Text(stringResource(if (radar.failed) R.string.action_retry else R.string.mov_radar_next))
+                        }
+                    }
+                }
+                Text(
+                    stringResource(when {
+                        radar.expired -> R.string.mov_updates_expired
+                        radar.failed -> R.string.mov_radar_failed
+                        radar.emptyBatch -> R.string.mov_radar_empty
+                        else -> R.string.mov_radar_source
+                    }),
+                    Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                androidx.compose.runtime.key(radar.videos.firstOrNull()?.bvid) {
+                    LazyColumn(Modifier.fillMaxWidth()) {
+                        items(radar.videos, key = { it.bvid }) { video ->
+                            UpdateRow(video, "", { onBrowse(it) { radarOpen = false } }, play)
+                        }
+                    }
+                }
+            }
+        }
         choosing -> ModalBottomSheet(
             onDismissRequest = { choosing = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -234,7 +350,7 @@ internal fun MusicUpdatesShelf(
                 vm.focusUploader(picked)
             }
         }
-        all -> ModalBottomSheet(
+        all && !showingParts -> ModalBottomSheet(
             onDismissRequest = { all = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {

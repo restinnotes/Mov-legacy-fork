@@ -114,6 +114,8 @@ private fun LibrarySourceIcon(tab: LibraryTab, label: String) {
             painterResource(R.drawable.ic_netease_cloud_music), label, Modifier.size(24.dp), tint = Color(0xFFDF2637)
         )
         LibraryTab.FAVORITE -> Icon(Icons.Outlined.Bookmarks, label)
-        LibraryTab.QQMUSIC -> Icon(painterResource(R.drawable.ic_qq_music), label, Modifier.size(24.dp))
+        LibraryTab.QQMUSIC -> Icon(
+            painterResource(R.drawable.ic_qq_music), label, Modifier.size(24.dp), tint = Color.Unspecified
+        )
     }
 }
