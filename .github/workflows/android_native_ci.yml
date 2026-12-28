@@ -3,7 +3,7 @@ name: Mov. Android Native CI
 on:
   push:
     branches:
-      - master
+      - main
     paths:
       - '.github/workflows/android_native_ci.yml'
       - 'app/src/main/cpp/**'

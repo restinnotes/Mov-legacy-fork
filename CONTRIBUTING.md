@@ -1,8 +1,8 @@
 [English](./CONTRIBUTING_EN.md) | [中文](./CONTRIBUTING.md)
 
-## Contributing to NeriPlayer / 贡献指南
+## Contributing to Mov. / 贡献指南
 
-感谢你愿意为 NeriPlayer 做出贡献。
+感谢你愿意为 Mov. 做出贡献。
 本文描述**当前 Android 客户端和一起听 Worker 的真实实现**，
 请以源码和运行行为为准同步维护文档。
 
@@ -10,7 +10,7 @@
 
 ### 项目定位 / Scope
 
-- NeriPlayer 是一个**原生 Android 音频播放器**，不是公共云端曲库服务。
+- Mov. 是一个**面向古典乐迷的原生 Android / Windows 音频播放器**（基于 [NeriPlayer](https://github.com/cwuom/NeriPlayer) 与 [NeriPlayer-Desktop](https://github.com/cwuom/NeriPlayer-Desktop) 衍生开发），不是公共云端曲库服务。
 - 在线内容能力主要来自 **网易云音乐**、**Bilibili** 与 **YouTube Music**。
 - 播放页元数据/歌词补全链路目前使用 **网易云 + QQ 音乐**，
   并接入 LRCLIB 外部歌词来源。
@@ -57,7 +57,7 @@
 - **CMake**：`3.28.0+`
 - **Node.js**：22，用于一起听 Worker 检查
 - **版本名格式**：`<git短哈希>.<MMddHHmm>`
-- **Release APK 文件名**：`NeriPlayer-<versionName>[-abi].apk`
+- **Release APK 文件名**：`Mov-<versionName>[-abi].apk`
 
 补充说明：
 
@@ -105,8 +105,8 @@
 
 1. 克隆仓库：
    ```bash
-   git clone --recursive https://github.com/cwuom/NeriPlayer.git
-   cd NeriPlayer
+   git clone --recursive https://github.com/restinnotes/Mov.git
+   cd Mov
    ```
 2. 构建调试版：
    ```bash
@@ -155,7 +155,7 @@
 
 4. 产物位于 `app/build/outputs/apk/release/`，文件名格式为：
    ```text
-   NeriPlayer-<git短哈希>.<MMddHHmm>[-abi].apk
+   Mov-<git短哈希>.<MMddHHmm>[-abi].apk
    ```
 
 安全提醒：
@@ -823,7 +823,7 @@ Commit 信息建议遵循 Conventional Commits，
 
 ### 沟通方式 / Communication
 
-- [Issues](https://github.com/cwuom/NeriPlayer/issues)：缺陷、功能建议、讨论
+- [Issues](https://github.com/restinnotes/Mov/issues)：缺陷、功能建议、讨论
 - [README.md](./README.md)：功能与使用说明
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)：社区行为准则
 

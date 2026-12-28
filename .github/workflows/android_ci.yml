@@ -3,7 +3,7 @@ name: Mov. Android CI
 on:
   push:
     branches:
-      - master
+      - main
     paths-ignore:
       - '**/*.md'
       - '.github/ISSUE_TEMPLATE/**'

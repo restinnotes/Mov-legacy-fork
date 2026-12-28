@@ -44,4 +44,8 @@ Swipe right to read the description, chapters and comments. Tap a blue timestamp
 
 <img src="docs/screenshots/03-source.png" width="248" alt="Description and comments with timestamps">
 
-[Desktop development](desktop/README_EN.md) · [Upstream project documentation](docs/UPSTREAM_README_EN.md)
+---
+
+[Desktop development](desktop/README_EN.md) · [Contributing](CONTRIBUTING_EN.md) · [GPL-3.0 License](LICENSE)
+
+Mov. is open-source under GPL-3.0, derived from [NeriPlayer](https://github.com/cwuom/NeriPlayer) and [NeriPlayer-Desktop](https://github.com/cwuom/NeriPlayer-Desktop). Upstream documentation is archived in [docs/UPSTREAM_README_EN.md](docs/UPSTREAM_README_EN.md).

@@ -34,3 +34,8 @@
 <h3 align="center">简介与评论</h3>
 <p align="center">向右滑看简介、章节和评论，点蓝色时间戳就从那里开始听。</p>
 <p align="center"><img src="docs/screenshots/03-source.png" width="248" alt="同一屏里的投稿简介、评论和蓝色时间戳"></p>
+
+---
+
+<p align="center"><a href="README_EN.md">English</a> · <a href="desktop/README.md">桌面端开发</a> · <a href="CONTRIBUTING.md">贡献指南</a> · <a href="LICENSE">GPL-3.0 许可</a></p>
+<p align="center">Mov. 以 GPL-3.0 协议开源，衍生自 <a href="https://github.com/cwuom/NeriPlayer">NeriPlayer</a> 与 <a href="https://github.com/cwuom/NeriPlayer-Desktop">NeriPlayer-Desktop</a>。</p>

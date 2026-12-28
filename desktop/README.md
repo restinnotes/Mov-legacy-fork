@@ -407,8 +407,8 @@ Mov. Desktop 支持将本地元数据同步到 **用户自己的 GitHub 仓库**
   进度、切歌与循环/随机模式；支持成员控制开关、成员进出自动暂停、
   直链共享开关与自定义服务端地址。
 - 服务端与 Android 端共用，基于 **Cloudflare Workers + Durable Objects**：
-  - 仓库内源码：Android 仓库的
-    [np-submodule/NeriPlayer-LTW](https://github.com/cwuom/NeriPlayer/tree/master/np-submodule/NeriPlayer-LTW)
+  - 仓库内源码：
+    [np-submodule/NeriPlayer-LTW](../np-submodule/NeriPlayer-LTW)
   - 公开部署模板：
     [TheSmallHanCat/NeriPlayer-LTW](https://github.com/TheSmallHanCat/NeriPlayer-LTW)
 - 房间号固定为 6 位可读字符；昵称长度 1-24，

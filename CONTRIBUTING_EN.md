@@ -1,8 +1,8 @@
 [English](./CONTRIBUTING_EN.md) | [中文](./CONTRIBUTING.md)
 
-## Contributing to NeriPlayer
+## Contributing to Mov.
 
-Thank you for contributing to NeriPlayer.
+Thank you for contributing to Mov.
 This document describes the **current Android client and Listen Together Worker
 implementation**. Keep documentation aligned with the source code and runtime behavior.
 
@@ -10,7 +10,7 @@ implementation**. Keep documentation aligned with the source code and runtime be
 
 ### Scope
 
-- NeriPlayer is a **native Android audio player**, not a public cloud music service.
+- Mov. is a **native Android / Windows audio player for classical listeners** (derived from [NeriPlayer](https://github.com/cwuom/NeriPlayer) and [NeriPlayer-Desktop](https://github.com/cwuom/NeriPlayer-Desktop)), not a public cloud music service.
 - Online source capabilities mainly come from **NetEase Cloud Music**,
   **Bilibili**, and **YouTube Music**.
 - Playback metadata and lyrics completion currently use **NetEase + QQ Music**,
@@ -63,7 +63,7 @@ If it affects extension paths, tests, or module boundaries, update CONTRIBUTING.
 - **CMake**: `3.28.0+`
 - **Node.js**: 20, for Listen Together Worker checks
 - **Version name format**: `<git_short_hash>.<MMddHHmm>`
-- **Release APK filename**: `NeriPlayer-<versionName>[-abi].apk`
+- **Release APK filename**: `Mov-<versionName>[-abi].apk`
 
 Additional notes:
 
@@ -120,8 +120,8 @@ for the new behavior.
 
 1. Clone the repository:
    ```bash
-   git clone --recursive https://github.com/cwuom/NeriPlayer.git
-   cd NeriPlayer
+   git clone --recursive https://github.com/restinnotes/Mov.git
+   cd Mov
    ```
 2. Build the Debug APK:
    ```bash
@@ -174,7 +174,7 @@ extra Gradle property.
 
 4. Artifacts are generated in `app/build/outputs/apk/release/`:
    ```text
-   NeriPlayer-<git_short_hash>.<MMddHHmm>[-abi].apk
+   Mov-<git_short_hash>.<MMddHHmm>[-abi].apk
    ```
 
 Security reminders:
@@ -954,7 +954,7 @@ Commit messages should follow Conventional Commits when possible, for example:
 
 ### Communication
 
-- [Issues](https://github.com/cwuom/NeriPlayer/issues): bugs, feature requests, and discussions
+- [Issues](https://github.com/restinnotes/Mov/issues): bugs, feature requests, and discussions
 - [README_EN.md](./README_EN.md): features and usage
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md): community code of conduct
 

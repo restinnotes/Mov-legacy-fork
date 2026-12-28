@@ -453,8 +453,8 @@ share publicly) are also available.
   custom server URL are supported.
 - The server is shared with the Android app and runs on
   **Cloudflare Workers + Durable Objects**:
-  - In-repo source: the Android repo's
-    [np-submodule/NeriPlayer-LTW](https://github.com/cwuom/NeriPlayer/tree/master/np-submodule/NeriPlayer-LTW)
+  - In-repo source:
+    [np-submodule/NeriPlayer-LTW](../np-submodule/NeriPlayer-LTW)
   - Public deployment template:
     [TheSmallHanCat/NeriPlayer-LTW](https://github.com/TheSmallHanCat/NeriPlayer-LTW)
 - Room codes are 6 readable characters; nicknames are 1-24 characters of
