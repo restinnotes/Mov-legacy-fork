@@ -1,14 +1,23 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
+import { useRouter } from 'vue-router'
+import { externalVideoLabel, hasExternalVideo, openExternalVideo } from '@/modules/sourceInspector/openOriginal'
 import { storedPart } from '@/modules/sourceInspector/originalVideo'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import { useToastStore } from '@/stores/toast'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import { classicalRecordingCredit, classicalRecordingRowText } from '@/modules/classical/presentation'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import MovSourceMark from './mov/MovSourceMark.vue'
+import NeteaseVipBadge from './mov/NeteaseVipBadge.vue'
 import { resolveTrackSource } from '@/utils/trackSource'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import {
@@ -27,8 +36,11 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ close: [] }>()
+const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const ws = useMovWorkspaceStore()
+const toast = useToastStore()
 const classical = useClassicalCatalogStore()
 const { t } = useI18n()
 
@@ -78,13 +90,14 @@ function queueTrackDisplay(track: TrackInfo) {
     fallbackPerformer: credit.performer,
     uploader: credit.uploader,
   })
-  const metaParts = [row.composer, row.performer, row.recordingInfo].filter((s): s is string => Boolean(s))
+  const performer = row.performer?.toLowerCase() === credit.uploader?.toLowerCase() ? null : row.performer
+  const metaParts = [row.composer, performer, row.recordingInfo].filter((s): s is string => Boolean(s))
   return {
     title: row.title || track.title,
-    meta: metaParts.join(' · ') || credit.uploader || track.artist || '',
+    meta: metaParts.join(' · ') || credit.platform || '',
     composer: row.composer || '',
     catalogue: fields.catalogue || '',
-    performer: row.performer || '',
+    performer: performer || '',
   }
 }
 
@@ -153,7 +166,8 @@ const queueContextMenuIndex = ref(-1)
 const menuTarget = ref<TrackInfo | null>(null)
 
 const queueContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
-  if (queueContextMenuIndex.value < 0 || !player.queue[queueContextMenuIndex.value]) return []
+  const targetTrack = queueContextMenuIndex.value >= 0 ? player.queue[queueContextMenuIndex.value] : null
+  if (!targetTrack) return []
 
   return [
     createContextMenuItem(t('player.play_all'), {
@@ -168,11 +182,14 @@ const queueContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
       id: 'queue-end',
       icon: 'add_to_queue',
     }),
-    createContextMenuItem('查看原标题', {
-      id: 'original-title',
-      icon: 'info',
-    }),
-    ...(hasOriginal(player.queue[queueContextMenuIndex.value]) ? [createContextMenuItem('打开 B 站原视频', {id:'original', icon:'open_in_new'})] : []),
+    ...(isNeteaseTrack(targetTrack)
+      ? [
+          createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+          createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
+        ]
+      : []),
+    ...(hasExternalVideo(targetTrack) ? [createContextMenuItem(externalVideoLabel(targetTrack), {id:'original', icon:'open_in_new'})] : []),
+    ...trackDownload.menuItems(targetTrack),
     createContextMenuSeparator('queue-actions'),
     createContextMenuItem(t('common.delete'), {
       id: 'remove',
@@ -219,8 +236,18 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   const index = player.queue.indexOf(track)
 
   switch (item.id) {
-    case 'original-title': ws.openOriginalTitleDialog(track); break
-    case 'original': void openOriginal(track); break
+    case 'download':
+      void trackDownload.activate(track)
+      break
+    case 'view-album':
+      if (!props.embedded) emit('close')
+      void openNeteaseTrackAlbum(track, router, ws, toast)
+      break
+    case 'view-artist':
+      if (!props.embedded) emit('close')
+      void openNeteaseTrackArtist(track, router, ws, toast)
+      break
+    case 'original': void openExternalVideo(track); break
     case 'play':
       player.play(track)
       break
@@ -308,7 +335,10 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
             <MovSourceMark :source="resolveTrackSource(row.track)" badge />
           </div>
           <div class="qi-info">
-            <div class="qi-title" :title="row.track.title">{{ queueTrackDisplay(row.track).title }}</div>
+            <div class="qi-title-row">
+              <span class="qi-title" :title="row.track.title">{{ queueTrackDisplay(row.track).title }}</span>
+              <NeteaseVipBadge :track="row.track" />
+            </div>
             <div v-if="queueTrackDisplay(row.track).meta || (!row.groupKey && ungroupedPartLabel(row.track))" class="qi-meta">
               <span v-if="!row.groupKey && ungroupedPartLabel(row.track)">{{ ungroupedPartLabel(row.track) }}<template v-if="queueTrackDisplay(row.track).meta"> · </template></span>{{ queueTrackDisplay(row.track).meta }}
             </div>
@@ -401,7 +431,10 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
               <MovSourceMark :source="resolveTrackSource(row.track)" badge />
             </div>
             <div class="qi-info">
-              <div class="qi-title" :title="row.track.title">{{ queueTrackDisplay(row.track).title }}</div>
+              <div class="qi-title-row">
+              <span class="qi-title" :title="row.track.title">{{ queueTrackDisplay(row.track).title }}</span>
+              <NeteaseVipBadge :track="row.track" />
+            </div>
               <div v-if="queueTrackDisplay(row.track).meta || (!row.groupKey && ungroupedPartLabel(row.track))" class="qi-meta">
                 <span v-if="!row.groupKey && ungroupedPartLabel(row.track)">{{ ungroupedPartLabel(row.track) }}<template v-if="queueTrackDisplay(row.track).meta"> · </template></span>{{ queueTrackDisplay(row.track).meta }}
               </div>
@@ -639,6 +672,17 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 .qi-info {
   flex: 1;
   min-width: 0;
+}
+
+.qi-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .qi-title {
+    min-width: 0;
+  }
 }
 
 .qi-title {

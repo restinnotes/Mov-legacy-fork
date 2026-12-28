@@ -16,6 +16,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'home', meta: { section: 'home' }, component: () => import('./views/HomeView.vue') },
+    { path: '/radar', name: 'bili-radar', meta: { section: 'home' }, component: () => import('./views/MusicFeedView.vue') },
     { path: '/feed', name: 'music-feed', meta: { section: 'home' }, component: () => import('./views/MusicFeedView.vue') },
     { path: '/explore', name: 'explore', meta: { section: 'explore' }, component: () => import('./views/ExploreView.vue') },
     { path: '/library', name: 'library', meta: { section: 'library' }, component: () => import('./views/LibraryView.vue') },
@@ -30,7 +31,7 @@ const router = createRouter({
     { path: '/playlist/bilibili/:mediaId', name: 'bili-playlist', meta: { section: 'library' }, component: () => import('./views/BiliPlaylistView.vue') },
     { path: '/playlist/youtube/:browseId', name: 'youtube-playlist', meta: { section: 'library' }, component: () => import('./views/YouTubePlaylistView.vue') },
     { path: '/playlist/local/:id', name: 'local-playlist', meta: { section: 'library' }, component: () => import('./views/LocalPlaylistView.vue') },
-    { path: '/library/local-artist/:name', name: 'local-artist', meta: { section: 'library' }, component: () => import('./views/LocalArtistView.vue') },
+    { path: '/library/local-artist/:name', name: 'local-artist', meta: { section: 'library' }, redirect: { name: 'library', query: { tab: 'local' } } },
     { path: '/library/favorite/:id', name: 'favorite-playlist', meta: { section: 'library' }, component: () => import('./views/FavoritePlaylistView.vue') },
     { path: '/debug', name: 'debug', meta: { section: 'debug' }, component: () => import('./views/DebugView.vue') },
   ],

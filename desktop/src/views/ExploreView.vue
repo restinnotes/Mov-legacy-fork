@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import { qqKinds, useQqBrowser } from '@/composables/useQqBrowser'
+import { useTrackDownload } from '@/stores/trackDownload'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import { useBiliPartsActivation } from '@/composables/useBiliPartsActivation'
 import { ref, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 defineOptions({ name: 'ExploreView' })
 
@@ -17,15 +21,26 @@ import {
   titleWithWorkNumber,
 } from '@/modules/classical/presentation'
 import { displaySecondaryLine } from '@/modules/classical/displayNormalizer'
-import { openOriginal } from '@/modules/sourceInspector/openOriginal'
-import { openUrl } from '@tauri-apps/plugin-opener'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
+import { openExternalVideo } from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  loadNeteaseTrackAlbum,
+  navigateToNeteaseAlbum,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import BiliPartsDialog from '@/components/BiliPartsDialog.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
 import MovIcon from '@/components/mov/MovIcon.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import {
-  fetchBiliVideoPages,
+  createContextMenuItem,
+  type ContextMenuActionItem,
+  type ContextMenuItem,
+} from '@/utils/contextMenu'
+import {
   getCachedBiliVideoPageCount,
   buildBiliPartTracks,
   type BiliVideoPageItem,
@@ -33,17 +48,20 @@ import {
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
+const router = useRouter()
 const { t } = useI18n()
 const searchStore = useSearchStore()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const toast = useToastStore()
+const { pending, prepare, resolve: resolveParts, cancel: cancelActivation } = useBiliPartsActivation()
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
 
-type Provider = 'bilibili' | 'netease' | 'youtube'
+type Provider = 'bilibili' | 'netease' | 'qq' | 'youtube'
 type PlatformTab = 'aggregate' | Provider
 
-const PROVIDERS: Provider[] = ['bilibili', 'netease', 'youtube']
+const PROVIDERS: Provider[] = ['bilibili', 'netease', 'qq', 'youtube']
 const AGG_SOURCES_KEY = 'mov:aggregate-sources'
 const SEARCH_HISTORY_KEY = 'mov:search-history-v1'
 
@@ -78,11 +96,20 @@ const initialPlatform: PlatformTab = PLATFORM_KEYS.includes(String(route.query.p
   ? (String(route.query.platform) as PlatformTab)
   : 'aggregate'
 const activeTab = ref<PlatformTab>(initialPlatform)
+const { kind: qqKind, albums: qqAlbums, tracks: qqTracks, selected: qqSelected, loading: qqLoading,
+  error: qqError, more: qqMore, open: openQq, load: loadQq, signingIn: qqSigningIn,
+  signIn: signInQq } = useQqBrowser(activeTab, searchQuery)
+function playQqCollection() {
+  if (qqTracks.value.length) void player.playAll(qqTracks.value.map(searchResultToTrack), qqTracks.value[0].id)
+}
+const neteaseType = ref<'song' | 'album'>('song')
+const albumMode = computed(() => activeTab.value === 'netease' && neteaseType.value === 'album')
 
 const platformTabs: Array<{ key: PlatformTab; label: string }> = [
   { key: 'aggregate', label: '聚合' },
   { key: 'bilibili', label: 'B 站' },
   { key: 'netease', label: '网易云' },
+  { key: 'qq', label: t('qq.source') },
   { key: 'youtube', label: 'YouTube' },
 ]
 
@@ -129,6 +156,24 @@ function platformLabel(source?: string): string {
 }
 
 function searchResultToTrack(r: SearchResult): TrackInfo {
+  const syncPayload: Record<string, unknown> = {}
+  if (r.source === 'qq') {
+    syncPayload.channelId = 'qq'
+    syncPayload.audioId = r.id.replace(/^qq:/, '')
+    if (r.album_id) syncPayload.albumId = r.album_id
+  }
+  if (r.source === 'netease' || r.id.startsWith('netease:')) {
+    syncPayload.channelId = 'netease'
+    const numericId = r.id.replace(/^netease:/, '')
+    if (/^\d+$/.test(numericId)) syncPayload.audioId = numericId
+    if (r.album_id && r.album_id > 0) syncPayload.albumId = r.album_id
+    if (Array.isArray(r.artists_meta) && r.artists_meta.length > 0) {
+      syncPayload.neteaseArtists = r.artists_meta
+    }
+    if (typeof r.fee === 'number' && Number.isFinite(r.fee)) {
+      syncPayload.neteaseFee = r.fee
+    }
+  }
   return {
     id: r.id,
     title: r.title,
@@ -138,6 +183,87 @@ function searchResultToTrack(r: SearchResult): TrackInfo {
     coverUrl: r.cover_url || '',
     audioUrl: '',
     source: r.source,
+    ...(Object.keys(syncPayload).length > 0 ? { syncPayload } : {}),
+  }
+}
+
+function isNeteaseResult(r: SearchResult): boolean {
+  return r.source === 'netease' || r.id.startsWith('netease:')
+}
+
+function openResultAlbum(r: SearchResult) {
+  void openNeteaseTrackAlbum(searchResultToTrack(r), router, ws, toast)
+}
+
+function openResultArtist(r: SearchResult) {
+  void openNeteaseTrackArtist(searchResultToTrack(r), router, ws, toast)
+}
+
+const resultMenu = ref<{ show: boolean; x: number; y: number; result: SearchResult | null }>({
+  show: false,
+  x: 0,
+  y: 0,
+  result: null,
+})
+
+function openResultContextMenu(e: MouseEvent, r: SearchResult) {
+  cancelActivation()
+  resultMenu.value = { show: true, x: e.clientX, y: e.clientY, result: r }
+}
+
+const resultMenuItems = computed<ContextMenuItem[]>(() => {
+  const r = resultMenu.value.result
+  if (!r) return []
+  const track = searchResultToTrack(r)
+  const items: ContextMenuItem[] = [
+    createContextMenuItem('立即播放', { id: 'play', icon: 'play_arrow' }),
+    createContextMenuItem('下一首播放', { id: 'play-next', icon: 'queue_play_next' }),
+    createContextMenuItem('收藏到歌单', { id: 'add-to-playlist', icon: 'playlist_add' }),
+    ...trackDownload.menuItems(track),
+  ]
+  if (isNeteaseTrack(track)) {
+    items.push(
+      createContextMenuItem('整张专辑加入播放队列', { id: 'queue-album', icon: 'queue_music' }),
+      createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+      createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
+    )
+  } else if (r.source === 'bilibili' || r.id.startsWith('bilibili:')) {
+    items.push(createContextMenuItem('打开 B 站原视频', { id: 'open-external', icon: 'open_in_new' }))
+  } else if (r.source === 'youtube' || r.id.startsWith('youtube:')) {
+    items.push(createContextMenuItem('打开 YouTube 原视频', { id: 'open-external', icon: 'open_in_new' }))
+  }
+  return items
+})
+
+function handleResultMenuClick(item: ContextMenuActionItem) {
+  const r = resultMenu.value.result
+  resultMenu.value.show = false
+  if (!r) return
+  switch (item.id) {
+    case 'download':
+      void trackDownload.activate(searchResultToTrack(r))
+      break
+    case 'play':
+      playResultDirect(r)
+      break
+    case 'play-next':
+      queueResultNext(r)
+      break
+    case 'add-to-playlist':
+      void onAddToPlaylistClick(r)
+      break
+    case 'queue-album':
+      void queueResultAlbum(r)
+      break
+    case 'view-album':
+      openResultAlbum(r)
+      break
+    case 'view-artist':
+      openResultArtist(r)
+      break
+    case 'open-external':
+      openResultExternal(r)
+      break
   }
 }
 
@@ -172,6 +298,7 @@ function knownPartCount(r: SearchResult): number | null {
 }
 
 function openPartsForResult(r: SearchResult) {
+  cancelActivation()
   dialogVideo.value = r
   dialogSelectAll.value = false
   showBiliPartsDialog.value = true
@@ -189,7 +316,7 @@ const isSearching = computed(() => searchQuery.value.trim().length > 0)
 // 按来源分组结果（严格对齐 Mov-desktop.html：每个来源独立分组块 + 计数）
 const groupedResults = computed(() => {
   const map = new Map<string, SearchResult[]>()
-  for (const r of searchStore.results) {
+  for (const r of activeTab.value === 'qq' ? qqTracks.value : searchStore.results) {
     const key = (r.source || 'other').toLowerCase()
     const list = map.get(key)
     if (list) list.push(r)
@@ -212,18 +339,17 @@ const groupedResults = computed(() => {
   return groups
 })
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-watch([searchQuery, activeTab, selectedSources], ([q, tab, sources], _, onCleanup) => {
-  if (searchTimer) clearTimeout(searchTimer)
+watch([searchQuery, activeTab, selectedSources, neteaseType], ([q], _, onCleanup) => {
+  cancelActivation()
   searchStore.clear()
   const trimmed = q.trim()
   if (!trimmed) return
-  searchTimer = setTimeout(() => {
+  const searchTimer = setTimeout(() => {
     recordSearchHistory(trimmed)
-    void searchStore.search(trimmed, tab, tab === 'aggregate' ? sources : undefined)
+    runSearch()
   }, 240)
-  onCleanup(() => { if (searchTimer) clearTimeout(searchTimer) })
-})
+  onCleanup(() => clearTimeout(searchTimer))
+}, { immediate: true })
 
 watch(selectedSources, (sources) => {
   try { localStorage.setItem(AGG_SOURCES_KEY, JSON.stringify(sources)) } catch { /* ignore */ }
@@ -235,16 +361,23 @@ watch(() => route.query.platform, (platform) => {
   }
 })
 
-function retrySearch() {
+function runSearch() {
+  if (activeTab.value === 'qq') return
   const q = searchQuery.value.trim()
   if (!q) return
+  if (albumMode.value) {
+    void searchStore.searchAlbums(q)
+    return
+  }
   void searchStore.search(q, activeTab.value, activeTab.value === 'aggregate' ? selectedSources.value : undefined)
 }
 
 async function onResultClick(r: SearchResult) {
+  cancelActivation()
   if (r.source === 'bilibili' || r.id.startsWith('bilibili:')) {
     const bvid = r.id.replace(/^bilibili:/, '')
-    const pages = await fetchBiliVideoPages(bvid)
+    const pages = await resolveParts(bvid)
+    if (!pages) return
     if (pages.length > 1) {
       dialogVideo.value = r
       dialogSelectAll.value = false
@@ -252,11 +385,26 @@ async function onResultClick(r: SearchResult) {
       return
     }
   }
-  player.playPreservingQueue(searchResultToTrack(r))
+  void player.playSearchResult(searchResultToTrack(r))
 }
 
 function playResultDirect(r: SearchResult) {
-  player.playPreservingQueue(searchResultToTrack(r))
+  cancelActivation()
+  void player.playSearchResult(searchResultToTrack(r))
+}
+
+async function queueResultAlbum(r: SearchResult) {
+  try {
+    const songs = await loadNeteaseTrackAlbum(searchResultToTrack(r))
+    if (!songs.length) {
+      toast.error('未找到这首歌所在的专辑')
+      return
+    }
+    const added = player.addTracksToQueueEnd(songs)
+    toast.show(added ? `已加入 ${added} 首` : '专辑曲目已在队列中')
+  } catch {
+    toast.error('专辑读取失败，请重试')
+  }
 }
 
 function queueResultNext(r: SearchResult) {
@@ -265,19 +413,14 @@ function queueResultNext(r: SearchResult) {
 }
 
 function openResultExternal(r: SearchResult) {
-  const track = searchResultToTrack(r)
-  if (r.source === 'bilibili' || r.id.startsWith('bilibili:')) {
-    void openOriginal(track)
-    return
-  }
-  const yt = resolveYouTubeWatchUrl(track)
-  if (yt) void openUrl(yt).catch(() => {})
+  void openExternalVideo(searchResultToTrack(r))
 }
 
 async function onAddToPlaylistClick(r: SearchResult) {
   if (r.source === 'bilibili' || r.id.startsWith('bilibili:')) {
     const bvid = r.id.replace(/^bilibili:/, '')
-    const pages = await fetchBiliVideoPages(bvid)
+    const pages = await resolveParts(bvid)
+    if (!pages) return
     if (pages.length > 1) {
       dialogVideo.value = r
       dialogSelectAll.value = true
@@ -358,7 +501,7 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
       <input
         v-model="searchQuery"
         type="text"
-        placeholder="搜索作品、作曲家、演奏者或分 P"
+        :placeholder="albumMode ? '搜索网易云专辑、作品或演奏者' : '搜索作品、作曲家、演奏者或分 P'"
         data-shortcut-search
         @focus="isFocused = true"
         @blur="isFocused = false"
@@ -383,7 +526,19 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
           <span>{{ tab.label }}</span>
         </button>
       </div>
-      <button class="sources-btn" @click="showSourcesModal = true">
+      <div v-if="activeTab === 'netease'" class="platform-pills" role="group" aria-label="网易云搜索类型">
+        <button class="plat-btn" :class="{ on: !albumMode }" :aria-pressed="!albumMode" @click="neteaseType = 'song'">
+          单曲
+        </button>
+        <button class="plat-btn" :class="{ on: albumMode }" :aria-pressed="albumMode" @click="neteaseType = 'album'">
+          <MovIcon name="album" :size="15" />专辑
+        </button>
+      </div>
+      <div v-else-if="activeTab === 'qq'" class="platform-pills">
+        <button v-for="k in qqKinds" :key="k" class="plat-btn" :class="{ on: k === qqKind }"
+          :aria-pressed="k === qqKind" @click="qqKind = k">{{ t('qq.' + k) }}</button>
+      </div>
+      <button v-else class="sources-btn" @click="showSourcesModal = true">
         <MovIcon name="filter" :size="15" />
         <span>聚合来源 ({{ selectedSources.map(platformLabel).join(' · ') }})</span>
       </button>
@@ -392,7 +547,7 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
     <!-- 部分来源失败提示 -->
     <div v-if="isSearching && searchStore.failed.length > 0" class="partial-banner" role="status">
       <span>暂未取得 {{ searchStore.failed.map(platformLabel).join('、') }} 的结果</span>
-      <button class="retry-btn" @click="retrySearch">重试</button>
+      <button class="retry-btn" @click="runSearch">重试</button>
     </div>
 
     <!-- 古典多语言扩展检索提示 -->
@@ -401,27 +556,111 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
       <span v-for="q in searchStore.expandedQueries.slice(1)" :key="q" class="expanded-chip">{{ q }}</span>
     </div>
 
+    <template v-if="activeTab === 'qq'">
+      <div v-if="qqSelected" class="group-head">
+        <button class="retry-btn" @click="openQq(null)">{{ t('qq.back') }}</button>
+        <h2>{{ qqSelected.title }}</h2>
+        <span>{{ qqSelected.year || qqTracks[0]?.year?.slice(0, 4) }}</span>
+        <button class="plat-btn on" :disabled="!qqTracks.length" @click="playQqCollection">{{ t('qq.all') }}</button>
+      </div>
+      <div v-if="qqError" class="partial-banner" role="status">
+        <template v-if="qqError === 'expired' || qqError === 'invalid'">
+          {{ t(qqError === 'expired' && qqKind === 'mine' ? 'qq.mineLogin' : 'qq.' + qqError) }}
+          <button class="retry-btn" :disabled="qqSigningIn" @click="signInQq">{{ t(qqSigningIn ? 'qq.waiting' : 'qq.login') }}</button>
+        </template>
+        <template v-else>
+          {{ t('qq.' + qqError) }} <button class="retry-btn" @click="loadQq">{{ t('qq.retry') }}</button>
+        </template>
+      </div>
+      <div v-if="qqLoading" class="group-head" role="status">{{ t('qq.loading') }}</div>
+    </template>
+    <section v-if="activeTab === 'qq' && !qqSelected && qqKind !== 'song'" class="result-group">
+      <div class="group-list">
+        <button v-for="a in qqAlbums" :key="a.key" class="result-row album-row" @click="openQq(a)">
+          <span class="result-cover"><BilibiliCoverImage :src="a.cover_url" loading="lazy" /></span>
+          <span class="result-info">
+            <span class="result-title mov-trunc">{{ a.title }}</span>
+            <span class="result-meta mov-trunc">{{ [a.year, a.artist].filter(Boolean).join(' · ') }}</span>
+          </span>
+          <span class="result-dur">{{ a.count || '' }}</span>
+          <MovIcon name="right" :size="15" />
+        </button>
+      </div>
+      <div v-if="qqMore && !qqError" class="group-more">
+        <button class="retry-btn" :disabled="qqLoading" @click="loadQq">{{ t('qq.more') }}</button>
+      </div>
+      <div v-if="!qqAlbums.length && !qqLoading && !qqError" class="state-box">
+        {{ t(isSearching || qqKind === 'mine' ? 'qq.empty' : 'qq.hint') }}
+      </div>
+    </section>
+    <div v-else-if="activeTab === 'qq' && !qqTracks.length" class="state-box">
+      <span v-if="!qqLoading && !qqError">{{ t(isSearching || qqSelected ? 'qq.empty' : 'qq.hint') }}</span>
+    </div>
+
     <!-- 搜索中 -->
-    <div v-if="searchStore.isSearching" class="state-box">
+    <div v-else-if="searchStore.isSearching" class="state-box">
       <p>正在检索曲库…</p>
     </div>
 
+    <section v-else-if="albumMode && searchStore.albums.length" class="result-group">
+      <div class="group-head">
+        <MovSourceMark source="netease" :size="17" colored />
+        <h2>网易云专辑</h2>
+        <span class="group-count" aria-live="polite">已加载 {{ searchStore.albums.length }} 张专辑</span>
+      </div>
+      <div class="group-list">
+        <button
+          v-for="album in searchStore.albums"
+          :key="album.id"
+          class="result-row album-row"
+          @click="navigateToNeteaseAlbum(album.id, router, ws)"
+        >
+          <span class="result-cover">
+            <BilibiliCoverImage :src="album.cover_url" loading="lazy">
+              <MovIcon name="album" :size="18" />
+            </BilibiliCoverImage>
+          </span>
+          <span class="result-info">
+            <span class="result-title mov-trunc" :title="album.name">{{ album.name }}</span>
+            <span class="result-meta mov-trunc" :title="album.artist">
+              {{ [album.year, album.artist].filter(Boolean).join(' · ') }}
+            </span>
+          </span>
+          <span class="result-dur">{{ album.track_count ? album.track_count + ' 首' : '' }}</span>
+          <MovIcon name="right" :size="15" />
+        </button>
+      </div>
+      <div v-if="searchStore.albumNext !== null" class="group-more">
+        <span v-if="searchStore.albumLoadState === 'error'" role="status">加载失败，请稍后重试</span>
+        <button class="retry-btn" :disabled="searchStore.albumLoadState === 'loading'" @click="searchStore.loadMoreAlbums()">
+          <template v-if="searchStore.albumLoadState === 'loading'">正在加载…</template>
+          <template v-else-if="searchStore.albumLoadState === 'error'">重试</template>
+          <template v-else>加载更多专辑</template>
+        </button>
+      </div>
+    </section>
+
     <!-- 分组搜索结果 -->
-    <div v-else-if="isSearching && groupedResults.length > 0" class="result-groups">
+    <div v-else-if="(isSearching || qqSelected) && groupedResults.length > 0" class="result-groups">
       <section v-for="group in groupedResults" :key="group.source" class="result-group">
         <div class="group-head">
           <MovSourceMark :source="group.source" :size="17" colored />
           <h2>{{ group.label }}</h2>
-          <span class="group-count">{{ group.items.length }} 条结果</span>
+          <span class="group-count" aria-live="polite">
+            {{ group.source === 'bilibili' && searchStore.biliNext ? '已加载 ' : '' }}{{ group.items.length }} 条结果
+          </span>
         </div>
 
         <div class="group-list">
           <div
-            v-for="r in group.items"
-            :key="`${r.source}:${r.id}`"
+            v-for="(r, index) in group.items"
+            :key="`${r.source}:${r.id}:${index}`"
             class="result-row"
-            @click="onResultClick(r)"
-            @contextmenu.prevent="ws.openOriginalTitleDialog(searchResultToTrack(r))"
+            tabindex="0"
+            @pointerdown.left="prepare(r.id.startsWith('bilibili:') ? r.id.replace(/^bilibili:/, '') : null)"
+            @dblclick="onResultClick(r)"
+            @keydown.enter.self.prevent="onResultClick(r)"
+            @contextmenu.prevent="openResultContextMenu($event, r)"
           >
             <div class="result-cover">
               <BilibiliCoverImage v-if="r.cover_url" :src="toBiliThumb(r.cover_url)" loading="lazy">
@@ -432,8 +671,14 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
             </div>
 
             <div class="result-info">
-              <div class="result-title mov-trunc" :title="r.title">{{ searchRowDisplay(r).title }}</div>
+              <div class="result-title-line">
+                <span class="result-title mov-trunc" :title="r.title">{{ searchRowDisplay(r).title }}</span>
+                <NeteaseVipBadge v-if="isNeteaseResult(r)" :fee="r.fee" />
+                <NeteaseVipBadge v-else-if="r.source === 'qq' && r.fee === 1" qq-vip />
+                <span v-else-if="r.source === 'qq' && r.fee" class="expanded-chip">{{ t('qq.restricted') }}</span>
+              </div>
               <div class="result-meta mov-trunc">
+                <span v-if="qqSelected && qqKind === 'album'">{{ t('qq.disc') }} {{ r.disc }} · {{ r.number || index + 1 }} · </span>
                 <span>{{ searchRowDisplay(r).subtitle || r.artist }}</span>
                 <span v-if="r.play_count !== undefined && r.play_count !== null && r.play_count >= 0">
                   · {{ formatCount(r.play_count) }} 播放
@@ -441,7 +686,7 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
                 <button
                   v-if="knownPartCount(r)"
                   type="button"
-                  class="parts-count-btn"
+                  class="parts-count-btn" @dblclick.stop
                   title="查看分 P 列表"
                   @click.stop="openPartsForResult(r)"
                 >
@@ -453,52 +698,34 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
 
             <div class="result-dur">{{ formatDuration(r.duration_ms) }}</div>
 
-            <div class="result-ops">
-              <button
-                class="op-icon"
-                title="查看原标题"
-                @click.stop="ws.openOriginalTitleDialog(searchResultToTrack(r))"
-              >
-                <MovIcon name="info" :size="15" />
-              </button>
-              <button
-                v-if="r.source === 'bilibili' || r.id.startsWith('bilibili:') || r.source === 'youtube' || r.id.startsWith('youtube:')"
-                class="mov-clip-link mini"
-                :title="r.source === 'youtube' || r.id.startsWith('youtube:') ? '打开 YouTube 原视频' : '打开 B 站原视频'"
-                @click.stop="openResultExternal(r)"
-              >
-                <MovIcon name="out" :size="15" />
-              </button>
-              <button
-                class="op-icon"
-                title="下一首播放"
-                @click.stop="queueResultNext(r)"
-              >
-                <MovIcon name="queue" :size="15" />
-              </button>
-              <button
-                class="op-icon"
-                title="收藏到歌单"
-                @click.stop="onAddToPlaylistClick(r)"
-              >
-                <MovIcon name="addlist" :size="15" />
-              </button>
-              <button
-                class="play-dot"
-                title="直接播放（保留当前队列）"
-                @click.stop="playResultDirect(r)"
-              >
-                <MovIcon name="play" :size="13" />
-              </button>
-            </div>
+            <MovRowMenu :busy="!!pending && r.id === 'bilibili:' + pending"
+              @open="openResultContextMenu($event, r)" />
+
           </div>
+        </div>
+        <div v-if="activeTab === 'qq' && !qqSelected && qqMore && !qqError" class="group-more">
+          <button class="retry-btn" :disabled="qqLoading" @click="loadQq">{{ t('qq.more') }}</button>
+        </div>
+        <div v-if="group.source === 'bilibili' && searchStore.biliNext" class="group-more">
+          <span v-if="searchStore.biliLoadState === 'error'" role="status">加载失败，请稍后重试</span>
+          <button
+            type="button"
+            class="retry-btn"
+            :disabled="searchStore.biliLoadState === 'loading'"
+            @click="searchStore.loadMoreBili()"
+          >
+            <template v-if="searchStore.biliLoadState === 'loading'">正在加载…</template>
+            <template v-else-if="searchStore.biliLoadState === 'error'">重试</template>
+            <template v-else>加载更多 B 站结果</template>
+          </button>
         </div>
       </section>
     </div>
 
     <!-- 无搜索结果 -->
     <div v-else-if="isSearching && searchStore.results.length === 0" class="state-box">
-      <p>{{ t('explore.empty_desc') }}</p>
+      <p v-if="albumMode && !searchStore.failed.length && searchStore.query">没有找到相关专辑</p>
+      <p v-else-if="!albumMode">{{ t('explore.empty_desc') }}</p>
     </div>
 
     <!-- 未输入搜索词：搜索历史与简洁提示 -->
@@ -554,6 +781,15 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
       @play-part="handleDialogPlayPart"
       @play-all="handleDialogPlayAll"
       @add-to-playlist="handleDialogAddToPlaylist"
+    />
+
+    <ContextMenu
+      :open="resultMenu.show"
+      :x="resultMenu.x"
+      :y="resultMenu.y"
+      :items="resultMenuItems"
+      @update:open="resultMenu.show = $event"
+      @click="handleResultMenuClick"
     />
   </div>
 </template>
@@ -769,7 +1005,25 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
   gap: 2px;
 }
 
+.group-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 12px;
+  color: var(--mov-sub);
+  font-size: 13px;
+
+  button:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+}
+
 .result-row {
+  user-select: none;
+  &:focus { outline: none; background: var(--mov-tint); }
+  &:focus-visible { outline: 1px solid var(--mov-gold); outline-offset: -1px; }
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) 58px auto;
   align-items: center;
@@ -782,6 +1036,15 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
   &:hover {
     background: var(--mov-hover);
   }
+}
+
+.album-row {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--mov-sub);
+
+  .result-title, .result-meta { display: block; }
 }
 
 .parts-count-btn {
@@ -831,6 +1094,13 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
   min-width: 0;
 }
 
+.result-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .result-title {
   font-size: 14px;
   font-weight: 500;
@@ -848,48 +1118,6 @@ function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
   font-size: 12.5px;
   color: var(--mov-sub);
   font-variant-numeric: tabular-nums;
-}
-
-.result-ops {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.op-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--mov-sub);
-  background: none;
-  border: 0;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--mov-tint);
-    color: var(--mov-gold);
-  }
-}
-
-.play-dot {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: var(--mov-tint);
-  color: var(--mov-gold);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--mov-gold);
-    color: var(--mov-gold-ink);
-  }
 }
 
 .explore-idle {

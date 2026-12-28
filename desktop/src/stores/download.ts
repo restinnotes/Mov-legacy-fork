@@ -1,5 +1,8 @@
+import { canonicalizePlaybackTrack, getPlaybackSourceAdapter } from '../modules/playback/playbackSource.ts'
+import { downloadKey } from '../modules/download/identity.ts'
+import { extractTrackCid } from '../modules/sourceInspector/identity.ts'
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { TrackInfo } from './player'
@@ -122,7 +125,7 @@ export const useDownloadStore = defineStore('download', () => {
           clearTerminalCleanup(trackId)
           downloading.value.delete(trackId)
           downloading.value = new Map(downloading.value)
-          void handleCompletedDownload(trackId, toast)
+          handleCompletedDownload(trackId, toast)
         } else if (status === 'error') {
           setTaskTerminalStatus(trackId, 'error', message)
           toast.error((i18n.global as any).t('download.download_failed') + (message ? `: ${message}` : ''))
@@ -198,23 +201,36 @@ export const useDownloadStore = defineStore('download', () => {
     terminalCleanupTimers.set(trackId, timer)
   }
 
-  async function handleCompletedDownload(trackId: string, toast: ReturnType<typeof useToastStore>) {
-    await loadDownloads()
-    const downloaded = downloads.value.find(t => t.id === trackId)
-    const t = (key: string, params?: Record<string, unknown>) => (i18n.global as any).t(key, params)
-    if (downloaded?.filePath) {
-      toast.success(t('download.downloaded'), {
-        duration: 6000,
-        action: {
-          label: t('download.open_folder'),
-          handler: async () => {
-            await invoke('reveal_file', { path: downloaded.filePath })
+  // A burst of completion events shares one manifest validation. A completion
+  // arriving during validation starts a new batch so its record cannot be missed.
+  const finishing = reactive(new Set<string>())
+  let completions: string[] = []
+  function handleCompletedDownload(trackId: string, toast: ReturnType<typeof useToastStore>) {
+    if (finishing.has(trackId)) return
+    finishing.add(trackId)
+    completions.push(trackId)
+    if (completions.length > 1) return
+    setTimeout(async () => {
+      const batch = completions
+      completions = []
+      await loadDownloads()
+      for (const id of batch) finishing.delete(id)
+      const t = i18n.global.t
+      const downloaded = getDownloadedTrack(batch[0])
+      if (batch.length === 1 && downloaded?.filePath) {
+        toast.success(t('download.downloaded'), {
+          duration: 6000,
+          action: {
+            label: t('download.open_folder'),
+            handler: async () => {
+              await invoke('reveal_file', { path: downloaded.filePath })
+            },
           },
-        },
-      })
-      return
-    }
-    toast.success(t('download.downloaded'))
+        })
+      } else {
+        toast.success(t('download.downloaded') + ' · ' + t('player.track_count', { count: batch.length }))
+      }
+    }, 300)
   }
 
   async function loadDownloads() {
@@ -256,33 +272,31 @@ export const useDownloadStore = defineStore('download', () => {
   /**
    * 下载曲目：先解析音频 URL（按来源分支），再调用后端下载
    */
-  async function downloadTrack(track: TrackInfo) {
+  async function downloadTrack(input: TrackInfo, options: { batch?: boolean } = {}) {
+    const track = canonicalizePlaybackTrack(input)
+    const adapter = getPlaybackSourceAdapter(track)
+    if (!adapter) {
+      if (!options.batch) useToastStore().error(i18n.global.t('player.not_available'))
+      return
+    }
+    const key = downloadKey(track)
     initEvents()
     const toast = useToastStore()
 
-    if (isDownloaded(track.id)) {
-      toast.success((i18n.global as any).t('download.downloaded'))
+    if (isDownloaded(key)) {
+      if (!options.batch) toast.success(i18n.global.t('download.downloaded'))
       return
     }
 
-    if (downloading.value.has(track.id)) {
+    if (isDownloading(key)) {
       return // 正在下载中
     }
 
-    const source = track.id.startsWith('netease:')
-      ? 'netease'
-      : track.id.startsWith('qq:')
-        ? 'qq'
-      : track.id.startsWith('bilibili:')
-        ? 'bilibili'
-        : track.id.startsWith('youtube:')
-          ? 'youtube'
-          : 'local'
-
-    const requestToken = `${track.id}:${++resolvingTokenSequence}`
-    resolvingRequestTokens.set(track.id, requestToken)
-    downloading.value = new Map(downloading.value.set(track.id, {
-      trackId: track.id,
+    const source = adapter.kind
+    const requestToken = `${key}:${++resolvingTokenSequence}`
+    resolvingRequestTokens.set(key, requestToken)
+    downloading.value = new Map(downloading.value.set(key, {
+      trackId: key,
       title: track.title,
       artist: track.artist,
       source,
@@ -290,74 +304,33 @@ export const useDownloadStore = defineStore('download', () => {
       progress: 0,
       downloadedBytes: 0,
     }))
-    toast.success((i18n.global as any).t('download.downloading'))
+    if (!options.batch) toast.show(i18n.global.t('download.downloading'))
 
     try {
-      let audioUrl = ''
-
-      if (track.id.startsWith('netease:')) {
-        const settings = useSettingsStore()
-        const songId = parseInt(track.id.replace('netease:', ''))
-        const result = await invoke<{ url: string | null }>('get_netease_song_url', {
-          songId,
-          quality: settings.neteaseQuality,
-        })
-        if (!result.url) throw new Error('No URL')
-        audioUrl = result.url
-      } else if (track.id.startsWith('qq:')) {
-        const settings = useSettingsStore()
-        const songMid = track.id.replace('qq:', '')
-        const result = await invoke<{ url: string | null }>('get_qq_song_url', {
-          songMid,
-          quality: settings.qqMusicQuality,
-        })
-        if (!result.url) throw new Error('No QQ Music URL')
-        audioUrl = result.url
-      } else if (track.id.startsWith('bilibili:')) {
-        const biliId = track.id.replace('bilibili:', '')
-        const isAvid = /^\d+$/.test(biliId)
-        const cidMatch = track.album?.match(/^Bilibili\|(\d+)/)
-        const cid = cidMatch ? parseInt(cidMatch[1]) : undefined
-        const result = await invoke<{ url: string }>('get_bili_audio_url', {
-          bvid: isAvid ? '' : biliId,
-          avid: isAvid ? parseInt(biliId) : null,
-          cid: cid || null,
-        })
-        audioUrl = result.url
-      } else if (track.id.startsWith('youtube:')) {
-        const videoId = track.id.replace('youtube:', '')
-        const streams = await invoke<{ url: string }[]>('get_youtube_audio_url', { videoId })
-        if (!streams?.[0]?.url) throw new Error('No YouTube stream')
-        audioUrl = streams[0].url
-      } else {
-        // 本地文件无需下载
-        toast.error((i18n.global as any).t('player.not_available'))
-        if (resolvingRequestTokens.get(track.id) === requestToken) {
-          resolvingRequestTokens.delete(track.id)
-        }
-        resolvingCancelled.delete(requestToken)
-        downloading.value.delete(track.id)
-        downloading.value = new Map(downloading.value)
-        return
-      }
-
+      // The playback adapter may enrich metadata. Keep those mutations out of the queue.
+      const resolved = await adapter.resolve(
+        { ...track, syncPayload: { ...track.syncPayload } }, useSettingsStore(), {},
+      )
       // 解析期间被取消则不再启动后端下载（DL-7）
       if (consumeResolvingCancellation(resolvingCancelled, requestToken)) {
-        if (resolvingRequestTokens.get(track.id) === requestToken) {
-          resolvingRequestTokens.delete(track.id)
+        if (resolvingRequestTokens.get(key) === requestToken) {
+          resolvingRequestTokens.delete(key)
+          downloading.value.delete(key)
         }
-        downloading.value.delete(track.id)
-        downloading.value = new Map(downloading.value)
         return
       }
+      if (!resolved?.url) throw new Error(i18n.global.t('player.not_available'))
+      if (resolved.isPreview) throw new Error(i18n.global.t('download.preview_only'))
 
-      // 确定来源
+      const cid = source === 'bilibili' ? extractTrackCid(track) : null
+      const album = cid && !track.album?.startsWith(`Bilibili|${cid}|`)
+        ? `Bilibili|${cid}` : track.album || ''
       await invoke('download_track', {
-        url: audioUrl,
-        trackId: track.id,
+        url: resolved.url,
+        trackId: key,
         title: track.title,
         artist: track.artist,
-        album: track.album || '',
+        album,
         durationMs: track.durationMs,
         coverUrl: track.coverUrl || null,
         source,
@@ -369,28 +342,44 @@ export const useDownloadStore = defineStore('download', () => {
       // 确保后端任务已注册后仍能收到取消请求
       if (consumeResolvingCancellation(resolvingCancelled, requestToken)) {
         try {
-          await invoke('cancel_download', { trackId: track.id })
+          await invoke('cancel_download', { trackId: key })
         } catch (cancelError) {
           log.error('Cancel download after launch failed:', cancelError)
         }
       }
-      if (resolvingRequestTokens.get(track.id) === requestToken) {
-        resolvingRequestTokens.delete(track.id)
+      if (resolvingRequestTokens.get(key) === requestToken) {
+        resolvingRequestTokens.delete(key)
       }
     } catch (e: any) {
+      const cancelled = resolvingCancelled.delete(requestToken)
+      if (resolvingRequestTokens.get(key) !== requestToken) return
+      resolvingRequestTokens.delete(key)
+      downloading.value.delete(key)
+      if (cancelled) return
       log.error('Download failed:', e)
-      downloading.value.delete(track.id)
-      downloading.value = new Map(downloading.value)
-      if (resolvingRequestTokens.get(track.id) === requestToken) {
-        resolvingRequestTokens.delete(track.id)
-      }
-      resolvingCancelled.delete(requestToken)
       const msg = typeof e === 'string' ? e : e?.message || String(e)
       const lowerMsg = msg.toLowerCase()
       if (!msg.includes('already downloaded') && !lowerMsg.includes('cancelled') && !lowerMsg.includes('canceled')) {
         toast.error((i18n.global as any).t('download.download_failed') + `: ${msg}`)
       }
     }
+  }
+
+  function downloadTracks(tracks: TrackInfo[]) {
+    const targets = new Map<string, TrackInfo>()
+    for (const input of tracks) {
+      const track = canonicalizePlaybackTrack(input)
+      if (!getPlaybackSourceAdapter(track)) continue
+      const key = downloadKey(track)
+      if (!isDownloaded(key) && !isDownloading(key)) targets.set(key, track)
+    }
+    const toast = useToastStore()
+    if (!targets.size) {
+      toast.show(i18n.global.t('download.nothing_new'))
+      return
+    }
+    if (targets.size > 1) toast.show(i18n.global.t('download.active_tasks', { count: targets.size }))
+    for (const track of targets.values()) void downloadTrack(track, { batch: targets.size > 1 })
   }
 
   async function deleteDownload(trackId: string, options: { silent?: boolean } = {}) {
@@ -407,9 +396,10 @@ export const useDownloadStore = defineStore('download', () => {
   }
 
   async function redownloadTrack(track: TrackInfo) {
-    if (isDownloading(track.id)) return
-    if (isDownloaded(track.id)) {
-      await deleteDownload(track.id, { silent: true })
+    const key = downloadKey(track)
+    if (isDownloading(key)) return
+    if (isDownloaded(key)) {
+      await deleteDownload(key, { silent: true })
     }
     await downloadTrack(track)
   }
@@ -419,7 +409,7 @@ export const useDownloadStore = defineStore('download', () => {
   }
 
   function isDownloading(trackId: string): boolean {
-    return downloading.value.has(trackId)
+    return downloading.value.has(trackId) || finishing.has(trackId)
   }
 
   function getDownloadedTrack(trackId: string): DownloadedTrack | undefined {
@@ -519,6 +509,7 @@ export const useDownloadStore = defineStore('download', () => {
     activeDownloads,
     loadDownloads,
     downloadTrack,
+    downloadTracks,
     redownloadTrack,
     deleteDownload,
     isDownloaded,

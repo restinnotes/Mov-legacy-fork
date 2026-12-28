@@ -38,6 +38,7 @@ export default defineConfig({
     },
   },
   server: {
+    fs: { allow: [__dirname, resolve(__dirname, '../website/help')] },
     port: 1420,
     strictPort: true,
     watch: { ignored: ['**/src-tauri/**'] },

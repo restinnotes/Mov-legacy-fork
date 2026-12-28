@@ -1,3 +1,4 @@
+use futures_util::StreamExt;
 use reqwest::header::{CONTENT_RANGE, RANGE, REFERER, USER_AGENT};
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
@@ -6,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
@@ -24,6 +25,11 @@ use crate::audio::pcm::{PcmSeekError, PcmSource};
 const REMOTE_INITIAL_BLOCK_BYTES: u64 = 128 * 1024;
 /// 超长媒体首包加大，尽量一次拿齐 moov + 起始音频
 const REMOTE_LONG_INITIAL_BLOCK_BYTES: u64 = 512 * 1024;
+/// 首包渐进起播最小阈值：普通容器拿到 32 KiB 即可尝试开解码，
+/// MP4/fMP4 则等拿到完整头（moov/sidx）+ 32 KiB 音频荷载后立刻起播，
+/// 同一条 HTTP 响应剩余字节在后台继续平滑接收，既省 RTT 又让首播快 3~10 倍
+const REMOTE_PROGRESSIVE_MIN_BYTES: usize = 32 * 1024;
+const REMOTE_PROGRESSIVE_MEDIA_TAIL_BYTES: u64 = 32 * 1024;
 const REMOTE_FETCH_BLOCK_BYTES: u64 = 256 * 1024;
 /// 预取专用块：慢链路上每个请求的往返/慢启动开销占大头（实机 256KB 块耗时
 /// 600-4000ms），顺序预取用大块摊薄开销；需求读与 seek 仍用 256KB 保低延迟
@@ -36,15 +42,16 @@ const REMOTE_DECODER_BUFFER_BYTES: usize = 128 * 1024;
 /// virtual-body 远程 demuxer 缓冲：需覆盖单段 moof+mdat 回跳
 const REMOTE_VIRTUAL_DECODER_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 const REMOTE_MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
-// 超长媒体按 bitrate 估算时 low/target 会落到 min；抬高下限保证首帧 moov+音频够解码
-const REMOTE_PREFETCH_LOW_WATER_MS: u64 = 5_000;
-const REMOTE_PREFETCH_TARGET_MS: u64 = 15_000;
-const REMOTE_PREFETCH_MIN_LOW_WATER_BYTES: u64 = 256 * 1024;
-const REMOTE_PREFETCH_MAX_LOW_WATER_BYTES: u64 = 8 * 1024 * 1024;
-const REMOTE_PREFETCH_MIN_TARGET_BYTES: u64 = 1024 * 1024;
-const REMOTE_PREFETCH_MAX_TARGET_BYTES: u64 = 16 * 1024 * 1024;
-const REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES: u64 = 1024 * 1024;
-const REMOTE_PREFETCH_FALLBACK_TARGET_BYTES: u64 = 4 * 1024 * 1024;
+// 稳态网络预取向安卓古典模式（30~90s）靠拢：保持首播快，但稳态时维持 20~60 秒储备，
+// 充分抵御海外 YouTube / B 站 CDN 的偶发 6~15 秒长尾抖动
+const REMOTE_PREFETCH_LOW_WATER_MS: u64 = 20_000;
+const REMOTE_PREFETCH_TARGET_MS: u64 = 60_000;
+const REMOTE_PREFETCH_MIN_LOW_WATER_BYTES: u64 = 512 * 1024;
+const REMOTE_PREFETCH_MAX_LOW_WATER_BYTES: u64 = 12 * 1024 * 1024;
+const REMOTE_PREFETCH_MIN_TARGET_BYTES: u64 = 2 * 1024 * 1024;
+const REMOTE_PREFETCH_MAX_TARGET_BYTES: u64 = 24 * 1024 * 1024;
+const REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES: u64 = 2 * 1024 * 1024;
+const REMOTE_PREFETCH_FALLBACK_TARGET_BYTES: u64 = 8 * 1024 * 1024;
 /// ≥45 分钟按「长内容」处理：初始不向 demuxer 暴露 seekable，避免扫文件尾找 moov
 const REMOTE_LONG_FORM_DURATION_MS: u64 = 45 * 60 * 1000;
 /// 长内容额外预取尾部（moov 常在文件尾），seek 时 demuxer 才能秒开索引
@@ -121,14 +128,21 @@ pub struct RemoteAudioCache {
     max_cache_bytes: u64,
     published_path: Arc<Mutex<Option<PathBuf>>>,
     bypass_ready: Arc<AtomicBool>,
+    /// 后台顺序写盘通道：避免 open() 同步 set_len 与拉流热路径上的同步磁盘 I/O 阻塞起播与网络任务
+    bg_writer: Arc<Mutex<Option<mpsc::Sender<(u64, Vec<u8>)>>>>,
 }
 
 struct CacheStaging {
     path: Option<PathBuf>,
+    /// 复用单个打开句柄写盘，避免每 256~512KB 反复 open/close 触发 Windows Defender 扫描风暴
+    file: Option<File>,
+    len: u64,
 }
 
 impl Drop for CacheStaging {
     fn drop(&mut self) {
+        // Windows 上必须先关闭文件句柄再删除 .part 文件
+        self.file.take();
         if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
         }
@@ -524,7 +538,7 @@ impl RemoteAudioSource {
         };
         let probe_started = Instant::now();
         let range_result = {
-            let range_probe = probe_range_len(&client, &url, &referer, initial_block);
+            let range_probe = probe_range_progressive(&client, &url, &referer, initial_block);
             tokio::pin!(range_probe);
             tokio::select! {
                 result = &mut range_probe => result,
@@ -544,16 +558,24 @@ impl RemoteAudioSource {
             probe_started.elapsed().as_millis(),
             open_started.elapsed().as_millis(),
         );
-        let (total_len, initial_segment) = match range_result {
-            Ok((len, data)) => {
+        let (total_len, initial_segment, pending_initial_tail) = match range_result {
+            Ok(probed) => {
                 log::info!(
                     target: "remote-audio",
-                    "range probe data host={}, total_len={}, initial_bytes={}",
+                    "range probe data host={}, total_len={}, initial_bytes={}, streaming_tail={}",
                     host,
-                    len,
-                    data.len(),
+                    probed.total_len,
+                    probed.initial_data.len(),
+                    probed.tail.is_some(),
                 );
-                (len, Some(CachedSegment { start: 0, data }))
+                (
+                    probed.total_len,
+                    Some(CachedSegment {
+                        start: 0,
+                        data: probed.initial_data,
+                    }),
+                    probed.tail,
+                )
             }
             Err(range_error) => {
                 if playback_generation.load(Ordering::Acquire) != expected_generation {
@@ -582,27 +604,17 @@ impl RemoteAudioSource {
             (probe_started.elapsed().as_millis().max(1)) as u64,
         );
 
-        if let Some(cache) = disk_cache.as_ref().cloned() {
-            let cache_started = Instant::now();
-            let queued_at = Instant::now();
-            tokio::task::spawn_blocking(move || {
-                log::info!(
-                    target: "remote-cache",
-                    "prepare worker started queued_ms={}",
-                    queued_at.elapsed().as_millis(),
-                );
-                cache.prepare(total_len)
-            })
-            .await
-            .map_err(|error| AppError::Other(error.to_string()))?
-            .map_err(|error| AppError::Other(error.to_string()))?;
-            log::info!(
-                target: "remote-cache",
-                "prepare host={}, total_len={}, elapsed_ms={}",
-                host,
-                total_len,
-                cache_started.elapsed().as_millis(),
-            );
+        // 先做纯内存长度校验，不阻塞 open() 在 NTFS set_len 上；
+        // 真正的磁盘缓存 prepare + 顺序写盘交给后台专用任务异步完成
+        if let Some(cache) = disk_cache.as_ref() {
+            if let Some(expected) = cache.expected_content_length {
+                if expected != total_len {
+                    return Err(AppError::Other(format!(
+                        "remote content length {} does not match expected {}",
+                        total_len, expected
+                    )));
+                }
+            }
         }
 
         let initial_disk_segment = initial_segment
@@ -687,8 +699,16 @@ impl RemoteAudioSource {
         inner
             .ensure_playback_current()
             .map_err(|err| AppError::Audio(err.to_string()))?;
+        if let Some(cache) = &inner.disk_cache {
+            cache.start_background_writer(Arc::downgrade(&inner), total_len);
+        }
         if let Some((start, data)) = initial_disk_segment {
             write_disk_range(&inner, start, &data);
+        }
+        // 首包采用渐进起播时，继续在后台吸干同一条 HTTP 响应的剩余字节并登记在途，
+        // 避免重复发请求，收完后自动衔接预取流水线
+        if let Some(tail) = pending_initial_tail {
+            spawn_initial_tail_drain(Arc::clone(&inner), tail);
         }
         // 分片流必须建索引
         //
@@ -713,67 +733,76 @@ impl RemoteAudioSource {
             && total_len > 0
             && build_seek_index_from_head(&inner, duration_hint_ms);
 
-        // 长内容：尾部 moov/sidx 预取进缓存，seek 升级为 seekable 后 demuxer 能直接跳转
-        if matches!(access_mode, RemoteAccessMode::LongFormProgressive)
-            && total_len > 0
-            && !head_index_ready
-            // 分片流的 moov/sidx 都在首包，拉尾部只会白白拖慢起播
-            && !sniffed_fragmented
-        {
-            let tail_len = REMOTE_LONG_FORM_TAIL_BYTES.min(total_len);
-            let tail_start = total_len.saturating_sub(tail_len);
-            // 与首包重叠时跳过（极短文件）
-            if tail_start > 0 {
-                let tail_end = total_len.saturating_sub(1);
-                match fetch_range_block_async(
-                    &inner,
-                    tail_start,
-                    tail_end,
-                    None,
-                )
-                .await
-                {
-                    Ok(data) if !data.is_empty() => {
-                        log::info!(
-                            target: "remote-audio",
-                            "long-form tail cached host={}, start={}, bytes={}",
-                            host,
-                            tail_start,
-                            data.len(),
-                        );
-                        protect_cached_range(&inner, tail_start, data.len() as u64);
-                        if let Ok(mut cache) = inner.cache.lock() {
-                            if !cache_contains_position(&cache, tail_start) {
-                                cache.push(CachedSegment {
-                                    start: tail_start,
-                                    data: data.clone(),
-                                });
-                                cache.sort_by_key(|segment| segment.start);
-                                trim_cache(&inner, &mut cache, cache_center(&inner, 0));
-                            }
-                        }
-                        write_disk_range(&inner, tail_start, &data);
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        log::warn!(
-                            target: "remote-audio",
-                            "long-form tail prefetch failed host={}, error={}",
-                            host,
-                            summarize_remote_error(&err),
-                        );
-                    }
-                }
-            }
-        }
-        // 首包没建成索引时再兜底：长内容可退到尾部 sidx / 线性估算，
-        // 分片内容（嗅探出的 + .m4s 直链）只接受真实 sidx，解析不到就保持
-        // 原 format.seek 顺序行为（函数内部会打 "seek index skipped" 日志）。
-        // 线性估算依赖声明时长，hint=0（时长未知）时在函数内部自动禁用
+        // 长内容非分片流：先用线性兜底建好可用索引，1MB 尾部预取放后台异步拉取，
+        // 不再在首播关键路径上阻塞 1~5 秒等文件尾；尾部拉完后原地升级为真实尾部 sidx 索引
         if needs_seek_index && total_len > 0 && !head_index_ready {
             let allow_linear_fallback =
                 matches!(access_mode, RemoteAccessMode::LongFormProgressive);
             build_seek_index_for_long_form(&inner, duration_hint_ms, allow_linear_fallback);
+        }
+        if matches!(access_mode, RemoteAccessMode::LongFormProgressive)
+            && total_len > 0
+            && !head_index_ready
+            && !sniffed_fragmented
+        {
+            let tail_len = REMOTE_LONG_FORM_TAIL_BYTES.min(total_len);
+            let tail_start = total_len.saturating_sub(tail_len);
+            if tail_start > 0 {
+                let tail_end = total_len.saturating_sub(1);
+                let tail_inner = Arc::clone(&inner);
+                let tail_host = host.clone();
+                tauri::async_runtime::spawn(async move {
+                    if tail_inner.playback_cancelled() {
+                        return;
+                    }
+                    match fetch_range_block_async(&tail_inner, tail_start, tail_end, None).await {
+                        Ok(data) if !data.is_empty() => {
+                            log::info!(
+                                target: "remote-audio",
+                                "long-form tail cached async host={}, start={}, bytes={}",
+                                tail_host,
+                                tail_start,
+                                data.len(),
+                            );
+                            protect_cached_range(&tail_inner, tail_start, data.len() as u64);
+                            if let Ok(mut cache) = tail_inner.cache.lock() {
+                                if !cache_contains_position(&cache, tail_start) {
+                                    cache.push(CachedSegment {
+                                        start: tail_start,
+                                        data,
+                                    });
+                                    cache.sort_by_key(|segment| segment.start);
+                                    trim_cache(&tail_inner, &mut cache, cache_center(&tail_inner, 0));
+                                }
+                            }
+                            // 如果尾部包含真实 sidx，原地覆盖之前的线性估算索引
+                            if let Some(tail_index) =
+                                parse_sidx_seek_index_from_tail(&tail_inner, duration_hint_ms)
+                            {
+                                if let Ok(mut slot) = tail_inner.seek_index.lock() {
+                                    log::info!(
+                                        target: "remote-audio",
+                                        "seek index upgraded from async tail sidx entries={}",
+                                        tail_index.entries.len(),
+                                    );
+                                    *slot = Some(tail_index);
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            if err.kind() != io::ErrorKind::Interrupted {
+                                log::warn!(
+                                    target: "remote-audio",
+                                    "long-form tail prefetch failed host={}, error={}",
+                                    tail_host,
+                                    summarize_remote_error(&err),
+                                );
+                            }
+                        }
+                    }
+                });
+            }
         }
         replenish_prefetch_window(&inner, 0);
 
@@ -1473,13 +1502,18 @@ impl RemoteAudioCache {
             cache_dir: dir.clone(),
             digest: digest.clone(),
             legacy_data_path: dir.join(format!("{}.audio", digest)),
-            staging: Arc::new(Mutex::new(CacheStaging { path: None })),
+            staging: Arc::new(Mutex::new(CacheStaging {
+                path: None,
+                file: None,
+                len: 0,
+            })),
             ready_path: dir.join(format!("{}.ready", digest)),
             expected_content_length: expected_content_length.filter(|length| *length > 0),
             expected_duration_ms: (expected_duration_ms > 0).then_some(expected_duration_ms),
             max_cache_bytes,
             published_path: Arc::new(Mutex::new(None)),
             bypass_ready: Arc::new(AtomicBool::new(false)),
+            bg_writer: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -1587,14 +1621,86 @@ impl RemoteAudioCache {
             cache_dir: self.cache_dir.clone(),
             digest: self.digest.clone(),
             legacy_data_path: self.legacy_data_path.clone(),
-            staging: Arc::new(Mutex::new(CacheStaging { path: None })),
+            staging: Arc::new(Mutex::new(CacheStaging {
+                path: None,
+                file: None,
+                len: 0,
+            })),
             ready_path: self.ready_path.clone(),
             expected_content_length: self.expected_content_length,
             expected_duration_ms: self.expected_duration_ms,
             max_cache_bytes: self.max_cache_bytes,
             published_path: Arc::new(Mutex::new(None)),
             bypass_ready: Arc::new(AtomicBool::new(true)),
+            bg_writer: Arc::new(Mutex::new(None)),
         })
+    }
+
+    fn without_bg_writer(&self) -> Self {
+        Self {
+            cache_root: self.cache_root.clone(),
+            cache_dir: self.cache_dir.clone(),
+            digest: self.digest.clone(),
+            legacy_data_path: self.legacy_data_path.clone(),
+            staging: Arc::clone(&self.staging),
+            ready_path: self.ready_path.clone(),
+            expected_content_length: self.expected_content_length,
+            expected_duration_ms: self.expected_duration_ms,
+            max_cache_bytes: self.max_cache_bytes,
+            published_path: Arc::clone(&self.published_path),
+            bypass_ready: Arc::clone(&self.bypass_ready),
+            bg_writer: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn start_background_writer(&self, inner_weak: Weak<RemoteAudioInner>, total_len: u64) {
+        let (tx, rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        if let Ok(mut slot) = self.bg_writer.lock() {
+            *slot = Some(tx);
+        }
+        let worker_cache = self.without_bg_writer();
+        tauri::async_runtime::spawn_blocking(move || {
+            let prep_started = Instant::now();
+            if let Err(err) = worker_cache.prepare(total_len) {
+                log::warn!(
+                    target: "remote-cache",
+                    "async prepare failed total_len={}: {}",
+                    total_len,
+                    err,
+                );
+                return;
+            }
+            log::info!(
+                target: "remote-cache",
+                "async prepare ready total_len={}, elapsed_ms={}",
+                total_len,
+                prep_started.elapsed().as_millis(),
+            );
+            while let Ok((start, data)) = rx.recv() {
+                let Some(inner) = inner_weak.upgrade() else {
+                    break;
+                };
+                if inner.playback_cancelled() {
+                    break;
+                }
+                let len = data.len() as u64;
+                if worker_cache.write_range(start, &data).is_ok() {
+                    record_disk_range(&inner, start, len);
+                    try_mark_disk_cache_ready(&inner);
+                }
+            }
+        });
+    }
+
+    fn enqueue_background_write(&self, start: u64, data: &[u8]) -> bool {
+        if data.is_empty() {
+            return true;
+        }
+        let sender = self.bg_writer.lock().ok().and_then(|slot| slot.clone());
+        match sender {
+            Some(tx) => tx.send((start, data.to_vec())).is_ok(),
+            None => false,
+        }
     }
 
     fn staging_path(&self) -> io::Result<PathBuf> {
@@ -1626,6 +1732,10 @@ impl RemoteAudioCache {
     pub(crate) fn prepare_sequential_write(&self, total_len: u64) -> AppResult<PathBuf> {
         self.prepare(total_len)
             .map_err(|err| AppError::Other(err.to_string()))?;
+        // 顺序写由调用方持有独立异步写句柄，释放缓存的同步句柄避免 Windows 双句柄冲突
+        if let Ok(mut staging) = self.staging.lock() {
+            staging.file.take();
+        }
         self.staging_path()
             .map_err(|err| AppError::Other(err.to_string()))
     }
@@ -1668,8 +1778,12 @@ impl RemoteAudioCache {
             .create(true)
             .truncate(true)
             .write(true)
-            .open(staging_path)?;
+            .open(&staging_path)?;
         file.set_len(total_len)?;
+        if let Ok(mut staging) = self.staging.lock() {
+            staging.file = Some(file);
+            staging.len = total_len;
+        }
         Ok(())
     }
 
@@ -1680,19 +1794,38 @@ impl RemoteAudioCache {
         let end = start
             .checked_add(data.len() as u64)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cache range overflow"))?;
-        let staging_path = self.staging_path()?;
-        let staging_len = std::fs::metadata(&staging_path)?.len();
+        let mut staging = self
+            .staging
+            .lock()
+            .map_err(|_| io::Error::other("cache staging lock poisoned"))?;
+        let staging_path = match &staging.path {
+            Some(path) => path.clone(),
+            None => {
+                let path = create_cache_staging(&self.cache_dir, &self.digest)?;
+                staging.path = Some(path.clone());
+                path
+            }
+        };
+        if staging.file.is_none() {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&staging_path)?;
+            staging.len = file.metadata()?.len();
+            staging.file = Some(file);
+        }
+        let staging_len = staging.len;
         if end > staging_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("cache range {}..{} exceeds {}", start, end, staging_len),
             ));
         }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(staging_path)?;
+        let file = staging
+            .file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("cache staging handle unavailable"))?;
         file.seek(SeekFrom::Start(start))?;
         file.write_all(data)?;
         Ok(())
@@ -1725,6 +1858,12 @@ impl RemoteAudioCache {
             return Ok(());
         }
         let staging_path = self.staging_path()?;
+        // 先刷盘并关闭缓存的写入句柄：Windows 上未关闭句柄无法 rename .part -> .audio
+        if let Ok(mut staging) = self.staging.lock() {
+            if let Some(file) = staging.file.take() {
+                file.sync_all()?;
+            }
+        }
         let validated = validate_cache_file(
             &staging_path,
             std::fs::metadata(&staging_path)?.len(),
@@ -1733,7 +1872,8 @@ impl RemoteAudioCache {
             None,
         )
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        File::open(&staging_path)?.sync_all()?;
+        // Windows FlushFileBuffers requires a writable handle.
+        std::fs::OpenOptions::new().write(true).open(&staging_path)?.sync_all()?;
 
         let staging_stem = staging_path
             .file_stem()
@@ -2247,6 +2387,9 @@ pub struct SymphoniaAudioDecoder {
     total_duration: Option<Time>,
     buffer: SampleBuffer<f32>,
     spec: SignalSpec,
+    /// 仅 virtual-body 拼接流在段边界允许短暂重试 UnexpectedEof；
+    /// 普通文件/远程流的 UnexpectedEof 是正常曲尾 EOF，绝不能空转 256×20ms=5.12 秒
+    is_virtual_body: bool,
 }
 
 impl SymphoniaAudioDecoder {
@@ -2419,6 +2562,7 @@ impl SymphoniaAudioDecoder {
             total_duration,
             buffer,
             spec,
+            is_virtual_body: false,
         })
     }
 
@@ -2520,6 +2664,7 @@ impl SymphoniaAudioDecoder {
             total_duration,
             buffer,
             spec,
+            is_virtual_body: enable_seek_after_probe.is_some(),
         })
     }
 
@@ -2645,6 +2790,7 @@ impl SymphoniaAudioDecoder {
             total_duration,
             buffer,
             spec,
+            is_virtual_body: true,
         })
     }
 
@@ -2689,6 +2835,21 @@ impl SymphoniaAudioDecoder {
         let mut buffer = SampleBuffer::<f32>::new(duration, *spec);
         buffer.copy_interleaved_ref(decoded);
         buffer
+    }
+
+    /// 复用已有 SampleBuffer，避免每解码一帧音频包（约每秒 47 次）重复堆分配与释放
+    fn copy_into_buffer(
+        buffer: &mut SampleBuffer<f32>,
+        spec: &mut SignalSpec,
+        decoded: AudioBufferRef<'_>,
+    ) {
+        decoded.spec().clone_into(spec);
+        let needed_samples = decoded.frames().saturating_mul(spec.channels.count());
+        if buffer.capacity() < needed_samples {
+            let duration = units::Duration::from(decoded.capacity() as u64);
+            *buffer = SampleBuffer::<f32>::new(duration, *spec);
+        }
+        buffer.copy_interleaved_ref(decoded);
     }
 
     fn refine_position(&mut self, seek_res: SeekedTo) -> Result<(), PcmSeekError> {
@@ -2745,31 +2906,48 @@ impl Iterator for SymphoniaAudioDecoder {
                         continue;
                     }
                     Err(SymphoniaError::IoError(err))
-                        if consecutive_io < MAX_VIRTUAL_BODY_SKIP_PACKETS
-                            // Interrupted 一律是取消令牌（superseded/停会话），对本次
-                            // 操作是永久态：重试 3 次只是把新 seek 的接管拖慢 60ms，
-                            // 还会在日志里刷出误导性的 retry 噪音
-                            && (err.kind() == std::io::ErrorKind::UnexpectedEof
-                                || err.kind() == std::io::ErrorKind::WouldBlock) =>
+                        if err.kind() == std::io::ErrorKind::WouldBlock && consecutive_io < 8 =>
                     {
-                        // 预取窗口边缘瞬时 EOF / 被抢占：稍等再试，避免整段饿死
+                        // 瞬时竞争：短暂退避再试
                         consecutive_io += 1;
                         if consecutive_io <= 3 {
                             log::warn!(
                                 target: "remote-audio",
-                                "virtual-body next_packet io retry={} kind={} msg={}",
+                                "next_packet WouldBlock retry={} msg={}",
                                 consecutive_io,
-                                err.kind(),
                                 err,
                             );
                         }
                         std::thread::sleep(Duration::from_millis(20));
                         continue;
                     }
+                    Err(SymphoniaError::IoError(err))
+                        if self.is_virtual_body
+                            && err.kind() == std::io::ErrorKind::UnexpectedEof
+                            && consecutive_io < 3 =>
+                    {
+                        // 仅 virtual-body 拼接边缘允许最多 3 次短重试（60ms）；
+                        // 非 virtual-body 流的 UnexpectedEof("end of stream") 是正常曲尾 EOF，
+                        // 必须立刻返回 None，避免每首歌结尾空转 5.12 秒造成假卡顿与静音尾巴
+                        consecutive_io += 1;
+                        log::warn!(
+                            target: "remote-audio",
+                            "virtual-body next_packet eof retry={} msg={}",
+                            consecutive_io,
+                            err,
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Err(SymphoniaError::IoError(err))
+                        if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                    {
+                        return None;
+                    }
                     Err(err) => {
                         log::warn!(
                             target: "remote-audio",
-                            "virtual-body next_packet fatal: {}",
+                            "next_packet fatal: {}",
                             err,
                         );
                         return None;
@@ -2809,8 +2987,7 @@ impl Iterator for SymphoniaAudioDecoder {
                     }
                 }
             };
-            decoded.spec().clone_into(&mut self.spec);
-            self.buffer = Self::copy_buffer(decoded, &self.spec);
+            Self::copy_into_buffer(&mut self.buffer, &mut self.spec, decoded);
             self.current_frame_offset = 0;
         }
 
@@ -2854,14 +3031,54 @@ impl PcmSource for SymphoniaAudioDecoder {
     }
 }
 
-async fn probe_range_len(
+struct ProgressiveProbeResult {
+    total_len: u64,
+    initial_data: Vec<u8>,
+    tail: Option<InitialProbeTail>,
+}
+
+struct InitialProbeTail {
+    start: u64,
+    end: u64,
+    response: reqwest::Response,
+    started_at: Instant,
+}
+
+/// 判断首包已收到的前缀是否足以立刻开解并出声：
+/// - MP4/fMP4（ftyp/styp）必须完整收到 moov/sidx 头部 + 32 KiB 媒体荷载
+/// - 其它容器收到 32 KiB 即足够 probe 与首帧解码
+/// - 已收满本次 Range 声明的全部字节时直接就绪
+fn is_initial_probe_ready(data: &[u8], expected_len: u64) -> bool {
+    if data.len() as u64 >= expected_len {
+        return true;
+    }
+    if data.len() < REMOTE_PROGRESSIVE_MIN_BYTES {
+        return false;
+    }
+    let looks_like_mp4 = data.len() >= 8 && matches!(&data[4..8], b"ftyp" | b"styp");
+    if looks_like_mp4 {
+        match detect_mp4_header_end(data) {
+            Some(header_end) => {
+                data.len() as u64 >= header_end.saturating_add(REMOTE_PROGRESSIVE_MEDIA_TAIL_BYTES)
+            }
+            None => false,
+        }
+    } else {
+        true
+    }
+}
+
+async fn probe_range_progressive(
     client: &reqwest::Client,
     url: &str,
     referer: &str,
     initial_block_bytes: u64,
-) -> AppResult<(u64, Vec<u8>)> {
-    let range_end = initial_block_bytes.max(REMOTE_INITIAL_BLOCK_BYTES).saturating_sub(1);
-    let response = client
+) -> AppResult<ProgressiveProbeResult> {
+    let probe_started = Instant::now();
+    let range_end = initial_block_bytes
+        .max(REMOTE_INITIAL_BLOCK_BYTES)
+        .saturating_sub(1);
+    let mut response = client
         .get(url)
         .header(REFERER, referer)
         .header(USER_AGENT, playback_user_agent(url))
@@ -2885,15 +3102,144 @@ async fn probe_range_len(
         .ok_or_else(|| {
             AppError::Audio("Remote Range response did not include a valid byte range".into())
         })?;
-    let data = response
-        .bytes()
-        .await
-        .map_err(AppError::Network)?
-        .to_vec();
-    validate_http_range_data(content_range, 0, range_end, &data)
-        .map_err(|err| AppError::Audio(err.to_string()))?;
+    if content_range.start != 0 || content_range.end > range_end {
+        return Err(AppError::Audio(format!(
+            "unexpected Content-Range {}-{}/{} for request 0-{}",
+            content_range.start, content_range.end, content_range.total, range_end
+        )));
+    }
+    let expected_len = content_range
+        .end
+        .checked_sub(content_range.start)
+        .and_then(|length| length.checked_add(1))
+        .ok_or_else(|| AppError::Audio("invalid byte range".into()))?;
 
-    Ok((content_range.total, data))
+    let mut initial_data = Vec::with_capacity((expected_len as usize).min(128 * 1024));
+    let mut stream_exhausted = false;
+    while !is_initial_probe_ready(&initial_data, expected_len) {
+        match response.chunk().await.map_err(AppError::Network)? {
+            Some(chunk) if !chunk.is_empty() => {
+                initial_data.extend_from_slice(&chunk);
+                if initial_data.len() as u64 > expected_len {
+                    return Err(AppError::Audio(format!(
+                        "range body length {} exceeds Content-Range length {}",
+                        initial_data.len(),
+                        expected_len
+                    )));
+                }
+            }
+            Some(_) => continue,
+            None => {
+                stream_exhausted = true;
+                break;
+            }
+        }
+    }
+
+    if stream_exhausted || initial_data.len() as u64 >= expected_len {
+        validate_http_range_data(content_range, 0, range_end, &initial_data)
+            .map_err(|err| AppError::Audio(err.to_string()))?;
+        return Ok(ProgressiveProbeResult {
+            total_len: content_range.total,
+            initial_data,
+            tail: None,
+        });
+    }
+
+    let tail_start = initial_data.len() as u64;
+    let tail = (tail_start <= content_range.end).then_some(InitialProbeTail {
+        start: tail_start,
+        end: content_range.end,
+        response,
+        started_at: probe_started,
+    });
+    Ok(ProgressiveProbeResult {
+        total_len: content_range.total,
+        initial_data,
+        tail,
+    })
+}
+
+/// 在后台吸干渐进首包同一条 HTTP 响应的剩余字节，登记进 in_flight 供需求读共享，
+/// 收完后无缝衔接常规预取窗口，零额外往返、零字节浪费
+fn spawn_initial_tail_drain(inner: Arc<RemoteAudioInner>, tail: InitialProbeTail) {
+    let Some(entry) = claim_prefetch_start(&inner, tail.start, tail.end) else {
+        return;
+    };
+    let expected_tail_len = tail.end.saturating_sub(tail.start).saturating_add(1) as usize;
+    tauri::async_runtime::spawn(async move {
+        let mut buf = Vec::with_capacity(expected_tail_len);
+        let mut stream = tail.response.bytes_stream();
+        let deadline = tokio::time::sleep(REMOTE_REQUEST_TIMEOUT_FLOOR);
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                chunk = stream.next() => {
+                    match chunk {
+                        Some(Ok(bytes)) if !bytes.is_empty() => {
+                            let remaining = expected_tail_len.saturating_sub(buf.len());
+                            if remaining == 0 {
+                                break;
+                            }
+                            let take = bytes.len().min(remaining);
+                            buf.extend_from_slice(&bytes[..take]);
+                            if buf.len() >= expected_tail_len {
+                                break;
+                            }
+                        }
+                        Some(Ok(_)) => continue,
+                        Some(Err(err)) => {
+                            log::warn!(
+                                target: "remote-audio",
+                                "initial tail stream error at {}..{}: {}",
+                                tail.start,
+                                tail.end,
+                                summarize_remote_error(&err),
+                            );
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                () = wait_for_generation_change(&inner.playback_generation, inner.expected_generation) => {
+                    release_prefetch_start(&inner, tail.start, &entry);
+                    return;
+                }
+                () = &mut deadline => {
+                    log::warn!(
+                        target: "remote-audio",
+                        "initial tail stream timed out at {}..{}",
+                        tail.start,
+                        tail.end,
+                    );
+                    break;
+                }
+            }
+        }
+
+        if !buf.is_empty() && !inner.playback_cancelled() {
+            let fetched_len = buf.len() as u64;
+            let elapsed_ms = tail.started_at.elapsed().as_millis().max(1) as u64;
+            inner.record_fetch_success(fetched_len, elapsed_ms);
+            write_disk_range(&inner, tail.start, &buf);
+            if let Ok(mut cache) = inner.cache.lock() {
+                if !cache_contains_position(&cache, tail.start) {
+                    cache.push(CachedSegment {
+                        start: tail.start,
+                        data: buf,
+                    });
+                    cache.sort_by_key(|segment| segment.start);
+                    trim_cache(&inner, &mut cache, cache_center(&inner, tail.start));
+                }
+            }
+            let next_pos = tail.start.saturating_add(fetched_len);
+            release_prefetch_start(&inner, tail.start, &entry);
+            replenish_prefetch_window(&inner, next_pos);
+        } else {
+            release_prefetch_start(&inner, tail.start, &entry);
+        }
+    });
 }
 
 fn fetch_range_block(
@@ -3521,6 +3867,9 @@ fn write_disk_range(inner: &RemoteAudioInner, start: u64, data: &[u8]) {
     let Some(cache) = &inner.disk_cache else {
         return;
     };
+    if cache.enqueue_background_write(start, data) {
+        return;
+    }
     if cache.write_range(start, data).is_ok() {
         record_disk_range(inner, start, data.len() as u64);
     }
@@ -4306,15 +4655,55 @@ mod tests {
 
     #[test]
     fn prefetch_window_uses_duration_hint_for_time_based_buffering() {
-        // 9MB / 180s ≈ 50KB/s → 5s=250KB、15s=750KB，均被抬到 min
-        let window = prefetch_window(9_000_000, 180_000);
-        assert_eq!(window.low_water_bytes, 256 * 1024);
-        assert_eq!(window.target_bytes, 1024 * 1024);
+        // 3.6MB / 180s = 20KB/s → 20s=400KB、60s=1.2MB，均被抬到 min
+        let window = prefetch_window(3_600_000, 180_000);
+        assert_eq!(window.low_water_bytes, 512 * 1024);
+        assert_eq!(window.target_bytes, 2 * 1024 * 1024);
 
-        // 更高码率时按时间窗口缩放
+        // 更高码率时按 20s/60s 时间窗口缩放：36MB / 180s = 200KB/s → 4MB / 12MB
         let hi = prefetch_window(36_000_000, 180_000);
-        assert_eq!(hi.low_water_bytes, 1_000_000);
-        assert_eq!(hi.target_bytes, 3_000_000);
+        assert_eq!(hi.low_water_bytes, 4_000_000);
+        assert_eq!(hi.target_bytes, 12_000_000);
+    }
+
+    #[test]
+    fn progressive_probe_waits_for_mp4_header_plus_payload_and_ready_at_32k_for_non_mp4() {
+        // 非 MP4：未满 32KiB 不就绪，满 32KiB 立刻就绪
+        let raw_small = vec![0xFF; 16 * 1024];
+        assert!(!super::is_initial_probe_ready(&raw_small, 128 * 1024));
+        let raw_ready = vec![0xFF; 32 * 1024];
+        assert!(super::is_initial_probe_ready(&raw_ready, 128 * 1024));
+
+        // MP4：头部尚未收齐即使 >32KiB 也不能提前起播；收到 header_end + 32KiB 立刻就绪
+        let mut mp4_incomplete = Vec::new();
+        mp4_incomplete.extend_from_slice(&mp4_box(b"ftyp", &[0; 16]));
+        // 声明一个 40KiB 的 moov，但实际只收到 36KiB
+        mp4_incomplete.extend_from_slice(&(40_960u32).to_be_bytes());
+        mp4_incomplete.extend_from_slice(b"moov");
+        mp4_incomplete.resize(36 * 1024, 0);
+        assert!(!super::is_initial_probe_ready(&mp4_incomplete, 128 * 1024));
+
+        let mut mp4_ready = Vec::new();
+        mp4_ready.extend_from_slice(&mp4_box(b"ftyp", &[0; 16]));
+        mp4_ready.extend_from_slice(&mp4_box(b"moov", &[0; 4_096]));
+        mp4_ready.extend_from_slice(&mp4_box(b"moof", &[0; 40 * 1024]));
+        assert!(super::is_initial_probe_ready(&mp4_ready, 128 * 1024));
+    }
+
+    #[test]
+    fn decoder_reaches_normal_eof_immediately_without_spinning() {
+        let wav = pcm_wav(80);
+        let mut decoder = SymphoniaAudioDecoder::new(Box::new(Cursor::new(wav)), Some("wav"))
+            .expect("wav decoder");
+        let started = std::time::Instant::now();
+        let count = decoder.by_ref().count();
+        assert_eq!(count, 80);
+        // 修复前正常 EOF 会触发 256×20ms = 5.12 秒空转，现在必须毫秒级结束
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "decoder EOF took too long: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -5203,15 +5592,15 @@ mod tests {
     /// 端到端复现：真实 YouTube fMP4 字节走完整虚拟 body 打开 + 解码
     ///
     /// 需要实机字节（含版权内容，不入库）。运行方式：
-    /// NERI_YT_REPRO_DIR=<dir> cargo test -- --ignored yt_virtual_body
+    /// MOV_YT_REPRO_DIR=<dir> cargo test -- --ignored yt_virtual_body
     /// dir 下需有 yt-head.bin（物理 0..512KB）与 yt-mid.bin（物理 25212301 起 ~1MB）。
     /// 修复前该流在 ~12k 帧处死于 "unexpected end of bitstream"；
     /// 修复后应能稳定解出 5 秒以上的 PCM。
     #[test]
     #[ignore]
     fn yt_virtual_body_end_to_end_decodes_real_bytes() {
-        let Ok(dir) = std::env::var("NERI_YT_REPRO_DIR") else {
-            eprintln!("NERI_YT_REPRO_DIR 未设置，跳过");
+        let Ok(dir) = std::env::var("MOV_YT_REPRO_DIR") else {
+            eprintln!("MOV_YT_REPRO_DIR 未设置，跳过");
             return;
         };
         let head = std::fs::read(format!("{dir}/yt-head.bin")).expect("yt-head.bin");

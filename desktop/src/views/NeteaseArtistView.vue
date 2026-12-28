@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { useTrackDownload } from '@/stores/trackDownload'
+import { trackRowBindings } from '@/modules/playback/trackRow'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import { useToastStore } from '@/stores/toast'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
+import {
+  createContextMenuItem,
+  type ContextMenuActionItem,
+  type ContextMenuItem,
+} from '@/utils/contextMenu'
+import { openNeteaseTrackAlbum, parseNeteaseSongFee } from '@/modules/netease/navigation'
 import {
   playlistDetailCacheKey,
   readPlaylistDetailCache,
@@ -19,6 +31,9 @@ const log = createLogger('netease-artist-view')
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
+const ws = useMovWorkspaceStore()
+const toast = useToastStore()
 const { t } = useI18n()
 
 interface ArtistHeader {
@@ -114,15 +129,30 @@ async function load() {
 
     if (songsRes.status === 'fulfilled') {
       const songs = songsRes.value?.songs || []
-      tracks.value = songs.map((s: any) => ({
-        id: `netease:${s.id}`,
-        title: s.name || '',
-        artist: (s.ar || []).map((a: any) => a.name).join(', '),
-        album: s.al?.name || '',
-        durationMs: s.dt || 0,
-        coverUrl: resolveNeteaseCover(s.al?.picUrl, s.al?.pic),
-        audioUrl: '',
-      }))
+      tracks.value = songs.map((s: any) => {
+        const songAlbumId = Number(s.al?.id || 0)
+        const neteaseArtists = (Array.isArray(s.ar) ? s.ar : [])
+          .map((a: any) => ({ id: Number(a?.id), name: String(a?.name || '').trim() }))
+          .filter((a: any) => Number.isSafeInteger(a.id) && a.id > 0 && a.name)
+        const fee = parseNeteaseSongFee(s)
+        return {
+          id: `netease:${s.id}`,
+          title: s.name || '',
+          artist: (s.ar || []).map((a: any) => a.name).join(', '),
+          album: s.al?.name || '',
+          durationMs: s.dt || 0,
+          coverUrl: resolveNeteaseCover(s.al?.picUrl, s.al?.pic),
+          audioUrl: '',
+          source: 'netease',
+          syncPayload: {
+            channelId: 'netease',
+            audioId: String(s.id),
+            ...(Number.isSafeInteger(songAlbumId) && songAlbumId > 0 ? { albumId: songAlbumId } : {}),
+            ...(neteaseArtists.length > 0 ? { neteaseArtists } : {}),
+            ...(fee !== null ? { neteaseFee: fee } : {}),
+          },
+        }
+      })
       renderCount.value = Math.min(RENDER_CHUNK, tracks.value.length)
     }
 
@@ -171,10 +201,66 @@ function openAlbum(album: ArtistAlbum) {
   router.push({ name: 'netease-album', params: { id: String(album.id) } })
 }
 
+const trackMenu = ref<{ show: boolean; x: number; y: number; track: TrackInfo | null }>({
+  show: false,
+  x: 0,
+  y: 0,
+  track: null,
+})
+
+function openTrackMenu(e: MouseEvent, track: TrackInfo) {
+  const btn = e.currentTarget as HTMLElement
+  const rect = btn.getBoundingClientRect()
+  let x = rect.left - 204
+  if (x < 8) x = rect.right + 4
+  trackMenu.value = { show: true, x, y: rect.top, track }
+}
+
+function openTrackContextMenu(e: MouseEvent, track: TrackInfo) {
+  trackMenu.value = { show: true, x: e.clientX, y: e.clientY, track }
+}
+
+const trackMenuItems = computed<ContextMenuItem[]>(() => [
+  createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+  createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
+  createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
+  createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
+  ...trackDownload.menuItems(trackMenu.value.track),
+])
+
+function handleTrackMenuClick(item: ContextMenuActionItem) {
+  const track = trackMenu.value.track
+  trackMenu.value.show = false
+  if (!track) return
+  switch (item.id) {
+    case 'download':
+      void trackDownload.activate(track)
+      break
+    case 'view-album':
+      void openNeteaseTrackAlbum(track, router, ws, toast)
+      break
+    case 'play-next':
+      player.addToQueueNext(track)
+      toast.show('已加入下一首播放')
+      break
+    case 'add-to-queue':
+      player.addToQueueEnd(track)
+      toast.show('已加入播放队列')
+      break
+    case 'add-to-playlist':
+      ws.openSaveDialog(track)
+      break
+  }
+}
+
 const songCountLabel = computed(() =>
   t('player.track_count', { count: header.value?.musicSize || tracks.value.length }))
 const albumCountLabel = computed(() =>
   t('player.artist_album_count', { count: header.value?.albumSize || albums.value.length }))
+
+watch(artistId, () => {
+  void load()
+})
 
 onMounted(load)
 </script>
@@ -271,17 +357,24 @@ onMounted(load)
           :key="track.id"
           class="track-item"
           :class="{ active: player.currentTrack?.id === track.id }"
-          @click="playTrack(index)"
+          v-bind="trackRowBindings(() => playTrack(index))"
+          @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
         >
           <div class="track-cover">
             <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy" />
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
           <div class="track-info">
-            <div class="track-title">{{ track.title }}</div>
+            <div class="track-title-row">
+              <span class="track-title">{{ track.title }}</span>
+              <NeteaseVipBadge :track="track" />
+            </div>
             <div class="track-meta">{{ track.album || track.artist }}</div>
           </div>
           <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
+          <button class="track-more" :title="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
+            <span class="material-symbols-rounded">more_vert</span>
+          </button>
         </div>
       </div>
 
@@ -315,11 +408,47 @@ onMounted(load)
       </div>
       </Transition>
     </template>
+
+    <ContextMenu
+      :open="trackMenu.show"
+      :x="trackMenu.x"
+      :y="trackMenu.y"
+      :items="trackMenuItems"
+      @update:open="trackMenu.show = $event"
+      @click="handleTrackMenuClick"
+    />
   </div>
 </template>
 
 <style scoped lang="scss">
 @use '@/styles/detail-view.scss' as *;
+
+.track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .track-title {
+    min-width: 0;
+  }
+}
+
+.track-more {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--md-on-surface-variant);
+  opacity: 0;
+  transition: opacity var(--duration-short), background var(--duration-short);
+
+  .track-item:hover & { opacity: 0.6; }
+  &:hover { opacity: 1 !important; background: var(--md-surface-container-high); }
+  .material-symbols-rounded { font-size: 18px; }
+}
 
 .artist-header-title {
   font-size: 18px;

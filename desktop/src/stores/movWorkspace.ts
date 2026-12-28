@@ -5,6 +5,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useAuthStore } from './auth'
 import { useToastStore } from './toast'
 import type { TrackInfo } from './player'
+import type { NeteaseArtistRef } from '@/modules/netease/navigation'
+import { LIKED_NAMES, LOCAL_NAMES } from '@/modules/library/shelves'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 
 export interface BiliMusicUpdateItem {
@@ -48,18 +50,18 @@ const BROWSED_CACHE_KEY = 'mov:recent-browsed-v1'
 const RAIL_SLIM_KEY = 'mov:rail-slim'
 const MAX_BROWSED = 12
 
-const LIKED_NAMES = ['我喜欢的音乐', '我喜歡的音樂', 'Liked Songs', 'My Favorite Music']
-const LOCAL_NAMES = ['本地文件', '本地音乐', 'Local Files', 'Local Music']
-
 export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
   const railSlim = ref(localStorage.getItem(RAIL_SLIM_KEY) === '1')
   const sidePanelOpen = ref(false)
   const listenOpen = ref(false)
   const showSleepModal = ref(false)
+  const showOnboardingModal = ref(false)
   const showSaveTrackModal = ref(false)
   const saveModalTracks = ref<TrackInfo[]>([])
   const showOriginalTitleModal = ref(false)
   const originalTitleTarget = ref<OriginalTitleTarget | null>(null)
+  const showArtistPickerModal = ref(false)
+  const artistPickerCandidates = ref<NeteaseArtistRef[]>([])
 
   // 左侧歌单列表
   const railPlaylists = ref<RailPlaylistItem[]>([])
@@ -130,6 +132,17 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     showOriginalTitleModal.value = false
   }
 
+  function openNeteaseArtistPicker(artists: NeteaseArtistRef[]) {
+    if (!artists.length) return
+    artistPickerCandidates.value = artists
+    showArtistPickerModal.value = true
+  }
+
+  function closeNeteaseArtistPicker() {
+    showArtistPickerModal.value = false
+    artistPickerCandidates.value = []
+  }
+
   function recordBrowsed(item: Omit<RecentBrowsedItem, 'visitedAt'>) {
     const next: RecentBrowsedItem[] = [
       { ...item, visitedAt: Date.now() },
@@ -144,19 +157,21 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     try { localStorage.setItem(BROWSED_CACHE_KEY, JSON.stringify(recentBrowsed.value)) } catch { /* ignore */ }
   }
 
+  function refreshAfterWrite() {
+    if (!unlistenPlaylists) void refreshRailPlaylists()
+  }
+
   async function refreshRailPlaylists() {
     try {
       const raw = await invoke<RailPlaylistItem[]>('list_playlists')
       const liked: RailPlaylistItem[] = []
-      const localFiles: RailPlaylistItem[] = []
       const normal: RailPlaylistItem[] = []
       for (const pl of raw) {
         if (LIKED_NAMES.includes(pl.name)) liked.push(pl)
-        else if (LOCAL_NAMES.includes(pl.name)) localFiles.push(pl)
-        else normal.push(pl)
+        else if (!LOCAL_NAMES.includes(pl.name)) normal.push(pl)
       }
       normal.sort((a, b) => (b.modified_at || 0) - (a.modified_at || 0))
-      railPlaylists.value = [...liked, ...normal, ...localFiles]
+      railPlaylists.value = [...liked, ...normal]
     } catch { /* ignore */ }
   }
 
@@ -172,7 +187,7 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
         })
       }
       useToastStore().show(playlistName ? `已收藏到「${playlistName}」` : '已收藏到歌单')
-      void refreshRailPlaylists()
+      refreshAfterWrite()
     } catch (e: any) {
       useToastStore().error(e?.toString() || '收藏失败')
     }
@@ -252,14 +267,18 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
   }
 
   return {
+    refreshAfterWrite,
     railSlim,
     sidePanelOpen,
     listenOpen,
     showSleepModal,
+    showOnboardingModal,
     showSaveTrackModal,
     saveModalTracks,
     showOriginalTitleModal,
     originalTitleTarget,
+    showArtistPickerModal,
+    artistPickerCandidates,
     railPlaylists,
     dragTracks,
     feedItems,
@@ -275,6 +294,8 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     openSaveDialog,
     openOriginalTitleDialog,
     closeOriginalTitleDialog,
+    openNeteaseArtistPicker,
+    closeNeteaseArtistPicker,
     recordBrowsed,
     removeBrowsed,
     refreshRailPlaylists,

@@ -82,6 +82,7 @@ type SettingRefs = { [K in SettingKey]: Ref<AppSettings[K]> }
 
 const SETTINGS_FORMAT_VERSION = 1
 const LEGACY_PREFIX = 'neri:'
+export const DEFAULT_LT_SERVER = 'https://neriplayer.hancat.work'
 export const DEFAULT_DOWNLOAD_NAME_TEMPLATE = '{source} - {artist} - {title}'
 export const MIN_MEDIA_CACHE_SIZE_MB = 256
 export const MAX_MEDIA_CACHE_SIZE_MB = 512 * 1024
@@ -138,7 +139,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   maxCacheSize: 1024,
   downloadNameTemplate: DEFAULT_DOWNLOAD_NAME_TEMPLATE,
   downloadDir: '',
-  ltServerUrl: 'https://neriplayer.hancat.work',
+  ltServerUrl: DEFAULT_LT_SERVER,
   ltNickname: '',
   ltAllowMemberControl: true,
   ltAutoPauseOnMemberChange: true,

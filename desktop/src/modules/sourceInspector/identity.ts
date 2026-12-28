@@ -21,56 +21,57 @@ export interface BiliSourceIdentity {
   cid: number | null
 }
 
-function payloadString(payload: Record<string, unknown>, keys: string[]): string | null {
-  for (const key of keys) {
-    const value = payload[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-    if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
-  }
-  return null
-}
-
 function payloadNumber(payload: Record<string, unknown>, keys: string[]): number | null {
   for (const key of keys) {
     const value = payload[key]
-    if (typeof value === 'number' && Number.isSafeInteger(value)) return value
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
     if (typeof value === 'string' && value.trim() !== '' && /^\d+$/.test(value.trim())) {
       const parsed = Number(value.trim())
-      if (Number.isSafeInteger(parsed)) return parsed
+      if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
     }
   }
   return null
 }
 
-export function extractBiliSourceIdentity(
-  track: SourceTrackLike | null | undefined,
-): BiliSourceIdentity | null {
+function albums(track: SourceTrackLike): string[] {
+  return [track.album, track.syncPayload?.album].filter((s): s is string => typeof s === 'string')
+}
+
+export function extractTrackCid(track?: SourceTrackLike | null): number | null {
   if (!track) return null
-  const id = typeof track.id === 'string' ? track.id : ''
-  const album = typeof track.album === 'string' ? track.album : ''
-  const source = typeof track.source === 'string' ? track.source : ''
-  const payload: Record<string, unknown> =
-    track.syncPayload && typeof track.syncPayload === 'object' ? track.syncPayload : {}
+  const cid = payloadNumber(track.syncPayload ?? {}, ['subAudioId', 'sub_audio_id', 'cid'])
+  if (cid) return cid
+  for (const album of albums(track)) {
+    const n = Number(album.match(/^Bilibili\|(\d+)(?:\||$)/i)?.[1])
+    if (Number.isSafeInteger(n) && n > 0) return n
+  }
+  return null
+}
 
-  const isBili = id.startsWith('bilibili:') || source === 'bilibili' || album.startsWith('Bilibili')
-  if (!isBili) return null
+export function extractTrackBvid(track?: SourceTrackLike | null): string | null {
+  if (!track) return null
+  const p = track.syncPayload ?? {}
+  const candidates = [p.bvid, p.bv_id, p.bvId, p.audioId, p.audio_id,
+    ...albums(track).map(a => a.match(/^Bilibili\|\d*\|([^|]+)/i)?.[1]),
+    String(track.id ?? '').match(/^bilibili:([^:]+)/i)?.[1]]
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue
+    const bv = canonicalBilibiliBvid(value.trim())
+    if (bv) return bv
+  }
+  return null
+}
 
-  const albumBvid = album.match(/^Bilibili\|\d+\|([^|]+)/)?.[1]
-  const idRemainder = id.match(/^bilibili:(.+)$/)?.[1]
-  const rawBvid =
-    payloadString(payload, ['bvid', 'bv_id', 'bvId']) || albumBvid || idRemainder || ''
-  const looksNumeric = /^\d+$/.test(rawBvid)
-  const bvid = rawBvid && !looksNumeric ? canonicalBilibiliBvid(rawBvid) : null
-
-  let avid = payloadNumber(payload, ['avid', 'aid', 'audioId', 'audio_id'])
-  if ((!avid || avid <= 0) && idRemainder && /^\d+$/.test(idRemainder)) avid = Number(idRemainder)
-  if ((!avid || avid <= 0) && looksNumeric) avid = Number(rawBvid)
-
-  let cid = payloadNumber(payload, ['subAudioId', 'sub_audio_id', 'cid'])
-  const albumCid = album.match(/^Bilibili\|(\d+)/)?.[1]
-  if ((!cid || cid <= 0) && albumCid) cid = Number(albumCid)
-
-  if (!bvid && (!avid || avid <= 0)) return null
+export function extractBiliSourceIdentity(track?: SourceTrackLike | null): BiliSourceIdentity | null {
+  if (!track) return null
+  const id = String(track.id ?? '')
+  if (!id.startsWith('bilibili:') && track.source !== 'bilibili' &&
+      !albums(track).some(a => /^Bilibili/i.test(a)) && track.syncPayload?.channelId !== 'bilibili') return null
+  const bvid = extractTrackBvid(track)
+  const cid = extractTrackCid(track)
+  const avid = payloadNumber(track.syncPayload ?? {}, ['avid', 'aid', 'audioId', 'audio_id', 'bvid'])
+    ?? payloadNumber({ id: id.match(/^bilibili:(\d+)(?::|$)/)?.[1] }, ['id'])
+  if (!bvid && !avid) return null
   return {
     key: bvid || `av${avid as number}`,
     bvid,

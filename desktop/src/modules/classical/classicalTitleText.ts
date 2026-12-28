@@ -278,6 +278,13 @@ const NOT_RECORDING_AFTER_RE =
   /^\s*(?:[)）\]]\s*)?(?:版(?:本)?|发行|發行|出版|再版|重[制製]|remaster|reissue|release)/iu
 const TEMPO_RE =
   /(?<![\p{L}\d])(?:un\s+poco(?:\s+(?:sostenuto|allegro|adagio|andante|lento|presto|mosso|pi[uù]))?|poco\s+(?:a\s+poco|allegro|adagio|andante|mosso|pi[uù])|(?:molto|assai|quasi)\s+(?:allegro|adagio|andante|largo|presto|vivace|lento)|(?:allegro|adagio|andante|largo|presto|vivace|lento)\s+(?:non\s+troppo|con\s+brio|ma\s+non\s+troppo|assai|molto))(?!\p{L})/giu
+const REVIEW_RE = /教[程學学]|(?:中字|熟肉).{0,80}[乐樂]章\s*[|｜]\s*Richard Atkinson\b|[谈談][论論]|[详詳]解|作品[里裡].{0,8}和弦|解[读讀]|[讲講]授|解析|解密|[讲講]堂|[课課]程|教你|解[释釋][：: ]*为什[么麼]|[数數一二三四五六七八九十\d]+[讲講](?![话話])|版本.{0,5}[盘盤][点點]|[录錄]音[盘盤][点點]|[纪紀][录錄]片|[说說]明[会會]|\b(?:speech by|introduces|documentary)\b/iu
+const INDEPENDENT_RECORDING_RE = /演奏全部[录錄]像|母版唱片|[独獨]立[录錄]音/iu
+const MIXED_PROGRAM_RE = /[录錄]音集|[录錄]音合集|附[带帶]?[讲講]解|[并並]演奏|[现現][场場][录錄]影|[录錄]音[与與和][访訪][谈談]/iu
+const PERFORMANCE_PART_RE = /全曲演示|全曲演奏|^[^：:\n]{1,32}[：:].+|(?:18|19|20)\d{2}\s*\/\s*\p{L}|交[响響]|[协協]奏|奏[鸣鳴]曲/iu
+const SPOKEN_PART_RE = /^\s*(?:on\s+|speech\b|[讲講][话話]|[访訪][谈談])|^.{1,8}[谈談].{2,}/iu
+const VERSION_PART_RE = /\b(?:18|19|20)\d{2}\s*版/iu
+const CATALOGUE_VOLUME_RE = /(?:全集|全[录錄]音).{0,50}\b(?:BWV|KV?|D|Hob)\.?\s*\d+\s*[-–~]\s*\d+/iu
 const HARD_LECTURE_RE =
   /分析|讲解|講解|讲座|講座|大师课|大師課|聆[听聽]指南|导赏|導賞|赏析|賞析|乐评|樂評|主[导導][动動][机機]|[访訪][谈談]|采[访訪]|教[学學]|[败敗][笔筆]|\b(?:lecture|interview|tutorial|analysis|masterclass|open\s+lesson)\b/iu
 const RECOMMENDATION_RE = /版本推[荐薦]|版本[挑拣選选]|最佳版本|唱片推[荐薦]/u
@@ -406,8 +413,16 @@ export const ClassicalTitleText = {
   },
 
   isLecture(headings: string, scopedPart: string): boolean {
-    if (HARD_LECTURE_RE.test(headings) || HARD_LECTURE_RE.test(scopedPart)) return true
+    // A mixed box set may include both recorded performances and interviews.
+    // Only override the parent's label when this part has independent musical evidence.
+    if (HARD_LECTURE_RE.test(scopedPart) || REVIEW_RE.test(scopedPart)) return true
+    if (INDEPENDENT_RECORDING_RE.test(scopedPart)) return false
+    if (HARD_LECTURE_RE.test(headings) || REVIEW_RE.test(headings)) {
+      return !MIXED_PROGRAM_RE.test(headings) || SPOKEN_PART_RE.test(scopedPart) ||
+        !(PERFORMANCE_PART_RE.test(scopedPart) || ClassicalTitleText.singleCatalogue(scopedPart))
+    }
     if (!RECOMMENDATION_RE.test(headings)) return false
+    if (VERSION_PART_RE.test(scopedPart) || CATALOGUE_VOLUME_RE.test(scopedPart)) return false
     return (
       ClassicalTitleText.singleCatalogue(scopedPart) === null &&
       headings.split('\n').every(line => ClassicalTitleText.singleCatalogue(line) === null) &&

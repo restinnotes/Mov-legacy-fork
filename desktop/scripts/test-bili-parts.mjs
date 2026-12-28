@@ -127,3 +127,31 @@ assert.notEqual(partsModule.trackPlaybackIdentityKey(aidOnly),partsModule.trackP
 assert.equal(partsModule.extractTrackCid(aidOnly),471)
 assert.equal(built[1].syncPayload.page,2)
 assert.equal(partsModule.extractVideoTitle({...built[1],album:'Bilibili|102'}),'卡拉扬贝九全集')
+
+// Exercise queue expansion and persistence together. IDs alone cannot distinguish movements.
+{
+  const { buildPersistedPlaybackQueue, restorePersistedPlaybackQueue } = await import('../src/modules/playback/playerState.ts')
+  const { downloadKey, platformTrackId } = await import('../src/modules/download/identity.ts')
+  const { extractBiliSourceIdentity } = await import('../src/modules/sourceInspector/identity.ts')
+  const { expandBiliQueue, buildBiliPartTracks, extractTrackCid } = partsModule
+  const bv = 'BV1Q4y1x7x9z'
+  const pages = [1, 2, 3].map(page => ({ page, cid: 100 + page, part: 'P' + page, duration: 200 }))
+  const root = { id: 'bilibili:' + bv, title: 'Concert', artist: 'A', album: 'Bilibili||' + bv }
+  const [a, b, c] = buildBiliPartTracks(bv, root, pages)
+  assert.equal(extractBiliSourceIdentity({ id: '-123', album: root.album }).bvid, bv)
+  assert.equal(extractTrackCid({ album: 'Bilibili|0|' + bv }), null)
+  assert.notEqual(downloadKey(a), downloadKey(b))
+  assert.equal(platformTrackId(downloadKey(a)), a.id)
+  assert.notEqual(downloadKey(root), downloadKey(b))
+  for (const queue of [[a,c], [c], [root,c], [root,a,c]]) {
+    const merged = expandBiliQueue(queue, queue.length - 1, bv, pages)
+    assert.equal(merged.current, 2)
+    assert.equal(merged.remap.get(queue.length-1), 2)
+    const saved = buildPersistedPlaybackQueue(merged.tracks, merged.current, c, false)
+    const restored = restorePersistedPlaybackQueue(saved.queue, 1, true, saved.currentTrackId, undefined, t => t, () => true, saved.currentTrackCid)
+    assert.equal(extractTrackCid(restored.currentTrack), 103)
+  }
+  assert.deepEqual(expandBiliQueue([a,c],1,bv,pages).tracks.map(extractTrackCid), [101,102,103])
+  assert.equal(expandBiliQueue([root],0,bv,pages).tracks.length,3)
+  assert.equal(expandBiliQueue([c],0,bv,pages.slice(0,2)),undefined)
+}

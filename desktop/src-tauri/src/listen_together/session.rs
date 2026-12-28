@@ -191,7 +191,7 @@ mod tests {
             base_url: "https://listen.example".into(),
             room_id: Some("ABC123".into()),
             user_uuid: "user-1".into(),
-            nickname: "Neri".into(),
+            nickname: "Mov".into(),
             token: Some("new-token".into()),
             ws_url: None,
             member_secret: None,

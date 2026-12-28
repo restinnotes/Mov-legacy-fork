@@ -8,7 +8,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { usePlayerStore } from '@/stores/player'
-import { useSettingsStore } from '@/stores/settings'
+import { DEFAULT_LT_SERVER, useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import i18n from '@/i18n'
 import type {
@@ -38,7 +38,6 @@ import { ClassicalLowPower } from '@/classical'
 const log = createLogger('listen-together')
 
 const LT_UUID_KEY = 'neri:lt-uuid'
-const DEFAULT_BASE_URL = 'https://neriplayer.hancat.work'
 
 // 进度纠偏阈值
 const DRIFT_FORCE_MS = 2500
@@ -78,7 +77,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
 
   // 从 settings store 读取（双向绑定）
   const baseUrl = computed({
-    get: () => settings.ltServerUrl || DEFAULT_BASE_URL,
+    get: () => settings.ltServerUrl || DEFAULT_LT_SERVER,
     set: (v: string) => { settings.ltServerUrl = v },
   })
   const nickname = computed({
@@ -86,7 +85,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     // Android 昵称白名单仅数字/字母/汉字, 不含连字符; 默认名必须同样合法,
     // 否则建房/加入时上报的昵称经云同步到 Android 端会被 sanitize 丢弃
     get: () => settings.ltNickname
-      || `NERIPC${userUuid.value.replace(/-/g, '').slice(0, 4).toUpperCase()}`,
+      || `MOVPC${userUuid.value.replace(/-/g, '').slice(0, 4).toUpperCase()}`,
     set: (v: string) => { settings.ltNickname = v },
   })
   const roomSettings = computed({
@@ -1330,7 +1329,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     const inviter = nickname.value.trim()
     if (isValidLtNickname(inviter)) params.set('inviter', inviter)
     const normalizedBaseUrl = normalizeLtHttpBaseUrl(baseUrl.value)
-    if (normalizedBaseUrl && normalizedBaseUrl !== DEFAULT_BASE_URL) {
+    if (normalizedBaseUrl && normalizedBaseUrl !== DEFAULT_LT_SERVER) {
       params.set('baseUrl', normalizedBaseUrl)
     }
     if (_joinSecret) params.set('secret', _joinSecret)

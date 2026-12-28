@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
+import { useReleasesStore } from '@/stores/releases'
+import ClassicalReview from '@/components/ClassicalReview.vue'
+import OpenStatsCard from '@/components/mov/OpenStatsCard.vue'
+import { ref, computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -18,10 +21,12 @@ import { useSyncStore, type SyncFrequency } from '@/stores/sync'
 import { useDownloadStore } from '@/stores/download'
 import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { ClassicalLowPower } from '@/classical'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
-import { DEFAULT_DOWNLOAD_NAME_TEMPLATE } from '@/stores/settings'
+import MovIcon from '@/components/mov/MovIcon.vue'
+import { DEFAULT_DOWNLOAD_NAME_TEMPLATE, DEFAULT_LT_SERVER } from '@/stores/settings'
 import StorageManagementDialog from '@/components/StorageManagementDialog.vue'
 import EditableRangeValue from '@/components/ui/EditableRangeValue.vue'
 import {
@@ -40,8 +45,10 @@ const log = createLogger('settings-view')
 const { t, locale } = useI18n()
 const router = useRouter()
 const settings = useSettingsStore()
+const movWorkspace = useMovWorkspaceStore()
 const auth = useAuthStore()
 const syncStore = useSyncStore()
+const releases = useReleasesStore()
 const downloadStore = useDownloadStore()
 const player = usePlayerStore()
 const toast = useToastStore()
@@ -488,6 +495,32 @@ function selectSettingsSection(id: SettingsSectionId) {
   // 滚动位置恢复改由面板过渡的 onPanelEnter 钩子触发（等新面板插入布局后再恢复）
 }
 
+// Only show withdrawal on devices that retained a legacy contribution credential.
+const legacyYears = ref<number[]>([])
+const withdrawing = ref(false)
+onMounted(async () => {
+  try {
+    const years = await invoke<number[]>('mov_legacy_contribution_years')
+    if (Array.isArray(years)) legacyYears.value = years
+  } catch (error) {
+    log.warn('Unable to check local contribution credentials', error)
+  }
+})
+
+async function withdrawLegacy(year: number) {
+  if (withdrawing.value) return
+  withdrawing.value = true
+  try {
+    await invoke('mov_withdraw_contribution', { year })
+    legacyYears.value = legacyYears.value.filter(y => y !== year)
+    toast.success('已撤回旧版社区摘要')
+  } catch {
+    toast.error('撤回未确认，请稍后重试')
+  } finally {
+    withdrawing.value = false
+  }
+}
+
 // 启动时检查登录状态
 onMounted(async () => {
   auth.checkStatus()
@@ -895,8 +928,33 @@ async function openGitHubTokenPage() {
   await openExternalUrl(GITHUB_TOKEN_URL)
 }
 
-// Mov. 官方云同步账号对话框（sync.restinnotes.me，小白 0 配置）
+// 只在本机生成和展示恢复码。加密密钥由 Rust 存入系统凭据库。
+function makeCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('').match(/.{8}/g)!.join('-')
+}
+const newCode = ref('')
+const savedCode = ref(false)
+const registerEncrypted = ref(true)
+const loginHandoff = ref(false)
+const keyMode = ref<'create' | 'restore' | null>(null)
+const recovery = ref('')
+function showKey(create: boolean) {
+  keyMode.value = create ? 'create' : 'restore'
+  savedCode.value = false
+  recovery.value = create ? makeCode() : ''
+}
+function closeKey() {
+  keyMode.value = null
+  recovery.value = ''
+}
+async function applyKey() {
+  if (keyMode.value === 'create' && !savedCode.value) return
+  if (await syncStore.setKey(recovery.value, keyMode.value === 'create')) closeKey()
+}
+watch(() => syncStore.webdav.username, closeKey)
 const showMovCloudDialog = ref(false)
+const MovManual = defineAsyncComponent(() => import('@/components/mov/MovManual.vue'))
+const manualPage = ref<'guide' | 'privacy' | null>(null)
 const movCloudMode = ref<'login' | 'register'>('login')
 const movCloudUsername = ref('')
 const movCloudPassword = ref('')
@@ -909,6 +967,10 @@ function openMovCloudDialog(mode: 'login' | 'register' = 'login') {
   movCloudUsername.value = ''
   movCloudPassword.value = ''
   movCloudPasswordConfirm.value = ''
+  loginHandoff.value = false
+  registerEncrypted.value = true
+  newCode.value = makeCode()
+  savedCode.value = false
   showMovCloudDialog.value = true
 }
 
@@ -920,11 +982,14 @@ async function submitMovCloudAuth() {
     syncStore.dialogError = '两次输入的密码不一致'
     return
   }
+  const encrypt = movCloudMode.value === 'register' && registerEncrypted.value
+  if (movCloudSubmitting.value || (encrypt && !savedCode.value)) return
   movCloudSubmitting.value = true
-  const ok = await syncStore.movCloudAuth(movCloudMode.value, u, p)
+  const ok = await syncStore.movCloudAuth(movCloudMode.value, u, p, loginHandoff.value, encrypt ? newCode.value : undefined)
   movCloudSubmitting.value = false
   if (ok) {
     showMovCloudDialog.value = false
+    newCode.value = ''
     movCloudPassword.value = ''
     movCloudPasswordConfirm.value = ''
   }
@@ -1020,6 +1085,29 @@ function formatSyncTime(ms: number): string {
   return new Date(ms).toLocaleString()
 }
 
+const qqId = ref('')
+const qqInput = ref('')
+const qqBusy = ref(false)
+const qqFailed = ref(false)
+const qqImporting = ref(false)
+async function qqAccount(action: 'login' | 'logout' | 'import' | 'status') {
+  if (qqBusy.value) return
+  qqBusy.value = true
+  qqFailed.value = false
+  try {
+    qqId.value = action === 'login'
+      ? await invoke<string>('login_qq')
+      : await invoke<string>('qq_account', { action, input: action === 'import' ? qqInput.value : null })
+    qqInput.value = ''
+    qqImporting.value = false
+  } catch {
+    qqFailed.value = true
+  } finally {
+    qqBusy.value = false
+  }
+}
+onMounted(() => void qqAccount('status'))
+
 // 平台账号配置
 const platformAccounts = computed(() => [
   { key: 'netease', label: t('settings.netease_account'), iconSvg: '/icons/ic_netease.svg', auth: auth.netease, login: auth.loginNetease },
@@ -1076,6 +1164,7 @@ function confirmDataSaverChange() {
 
 <template>
   <div ref="settingsRootRef" class="settings-view">
+    <MovManual v-if="manualPage" :start="manualPage" @close="manualPage = null" @external="openExternalUrl" />
     <div class="settings-layout">
       <aside class="settings-sidebar">
         <h1 class="page-title">{{ t('settings.title') }}</h1>
@@ -1135,19 +1224,28 @@ function confirmDataSaverChange() {
               <div class="setting-desc">
                 <template v-if="syncStore.isMovCloudConnected">
                   已登录 {{ syncStore.webdav.username || 'Mov. 账号' }}
-                  <span v-if="syncStore.webdav.lastSyncTime"> · 上次同步 {{ formatSyncTime(syncStore.webdav.lastSyncTime) }}</span>
-                  <span v-else> · 点击立即同步</span>
+                  <span v-if="syncStore.webdav.lastSyncTime"> · 上次成功同步 {{ formatSyncTime(syncStore.webdav.lastSyncTime) }}</span>
+                  <span v-else> · 本机尚未成功同步</span>
                 </template>
                 <template v-else>无需填服务器地址或 Token，登录或注册一个账号即可跨设备互通</template>
               </div>
-              <div class="account-status" :class="{ connected: syncStore.isMovCloudConnected }">
+              <div class="account-status" role="status" :class="{
+                connected: syncStore.isMovCloudConnected,
+                failed: !syncStore.cloudSyncing && (syncStore.cloudFailure || syncStore.webdav.vault === 'locked')
+              }">
                 <span class="account-status-dot"></span>
-                {{ syncStore.isMovCloudConnected ? '云同步已开启' : '未登录云同步' }}
+                <template v-if="!syncStore.isMovCloudConnected">未登录云同步</template>
+                <template v-else-if="syncStore.cloudSyncing">正在同步…</template>
+                <template v-else-if="syncStore.webdav.vault === 'locked'">同步已暂停，请输入恢复码</template>
+                <template v-else-if="syncStore.cloudFailure">
+                  {{ formatSyncTime(syncStore.cloudFailure.time) }} 同步失败 · {{ syncStore.cloudFailure.hint }}{{ syncStore.pending ? '，稍后自动重试' : '' }}
+                </template>
+                <template v-else>{{ syncStore.webdav.autoSync ? '已开启自动同步' : '仅手动同步' }}</template>
               </div>
             </div>
-            <span v-if="syncStore.isSyncing && syncStore.isMovCloudConnected" class="material-symbols-rounded spinning" style="font-size: 20px">progress_activity</span>
+            <span v-if="syncStore.cloudSyncing && syncStore.isMovCloudConnected" class="material-symbols-rounded spinning" style="font-size: 20px">progress_activity</span>
             <template v-else-if="syncStore.isMovCloudConnected">
-              <button class="m3-chip sm" type="button" @click.stop="syncStore.syncWebDav()">立即同步</button>
+              <button class="m3-chip sm" type="button" :disabled="syncStore.isSyncing || syncStore.webdav.vault === 'locked'" @click.stop="syncStore.syncWebDav()">{{ syncStore.cloudFailure ? '重试' : '立即同步' }}</button>
               <button class="sync-disconnect-btn" title="退出 Mov. 云同步账号" @click.stop="syncStore.movCloudLogout()">
                 <span class="material-symbols-rounded" style="font-size: 18px">logout</span>
               </button>
@@ -1164,6 +1262,38 @@ function confirmDataSaverChange() {
               <div class="setting-desc">{{ t('settings.auto_sync_desc') }}</div>
             </div>
             <label class="m3-switch"><input type="checkbox" v-model="syncStore.webdav.autoSync" /><span class="track"><span class="thumb"><span v-if="syncStore.webdav.autoSync" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+          </div>
+
+          <template v-if="syncStore.isMovCloudConnected">
+            <div class="setting-card sub-card">
+              <div class="setting-icon-wrap"><span class="material-symbols-rounded">devices</span></div>
+              <div class="setting-info">
+                <div class="setting-title">跨设备续听</div>
+                <div class="setting-desc">需要开启自动同步。播放时约每分钟分享一次当前曲目和进度。</div>
+              </div>
+              <label class="m3-switch"><input type="checkbox" :checked="syncStore.webdav.handoff" @change="syncStore.setHandoff(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"></span></span></label>
+            </div>
+            <div class="setting-card sub-card">
+              <div class="setting-icon-wrap"><span class="material-symbols-rounded">lock</span></div>
+              <div class="setting-info">
+                <div class="setting-title">端到端加密</div>
+                <div class="setting-desc">
+                  <template v-if="syncStore.webdav.vault === 'on'">云端音乐库和续听内容已加密。退出账号将删除本机密钥，请保管好恢复码。</template>
+                  <template v-else-if="syncStore.webdav.vault === 'locked'">请输入恢复码后继续同步。</template>
+                  <template v-else-if="syncStore.webdav.vault === 'pending'">等待首次加密同步成功，期间暂停续听。</template>
+                  <template v-else>目前服务器可读取同步内容。开启后其他设备需输入恢复码。</template>
+                </div>
+              </div>
+              <button v-if="syncStore.webdav.vault === 'off'" class="m3-chip sm" :disabled="syncStore.isSyncing" @click="showKey(true)">开启加密</button>
+              <button v-if="syncStore.webdav.vault === 'locked'" class="m3-chip sm" :disabled="syncStore.isSyncing" @click="showKey(false)">输入恢复码</button>
+            </div>
+          </template>
+          <div v-for="year in legacyYears" :key="year" class="setting-card sub-card">
+            <div class="setting-info">
+              <div class="setting-title">{{ year }} 年旧版社区摘要</div>
+              <div class="setting-desc">撤回不会清除本机收听统计。</div>
+            </div>
+            <button class="m3-chip sm" :disabled="withdrawing" @click="withdrawLegacy(year)">撤回</button>
           </div>
 
           <div v-if="syncStore.isMovCloudConnected || hasActiveAltSync" class="setting-card sub-card sync-frequency-card">
@@ -1190,6 +1320,25 @@ function confirmDataSaverChange() {
           </div>
           <p class="settings-section-intro">登录对应音源平台后，可直接导入收藏夹/歌单、获取更高音质并解锁会员曲目。</p>
 
+          <div class="setting-card account-card">
+            <div class="setting-icon-wrap"><MovSourceMark source="qq" :size="22" colored /></div>
+            <div class="setting-info">
+              <div class="setting-title">{{ t('qq.source') }}</div>
+              <div class="setting-desc">{{ t('qq.authHint') }}</div>
+              <div class="account-status" :class="{ connected: qqId && qqId !== 'expired' }">
+                {{ qqId === 'expired' ? t('qq.expired') : qqId ? t('qq.check') + ' ' + qqId : t('qq.guest') }}
+              </div>
+              <div v-if="qqFailed" role="alert">{{ t('qq.invalid') }}</div>
+              <form v-if="qqImporting" @submit.prevent="qqAccount('import')">
+                <input v-model="qqInput" type="password" autocomplete="off" :placeholder="t('qq.credential')" :aria-label="t('qq.credential')" />
+                <button class="m3-chip sm" :disabled="qqBusy || !qqInput">{{ t('qq.import') }}</button>
+                <button type="button" class="m3-chip sm" @click="qqImporting = false; qqInput = ''">{{ t('qq.cancel') }}</button>
+              </form>
+            </div>
+            <button v-if="qqId" class="account-logout-btn" :disabled="qqBusy" @click="qqAccount('logout')">{{ t('qq.logout') }}</button>
+            <button v-if="!qqImporting" class="m3-chip sm" :disabled="qqBusy" @click="qqImporting = true">{{ t('qq.import') }}</button>
+            <button class="account-login-btn" :disabled="qqBusy" @click="qqAccount('login')">{{ t('qq.login') }}</button>
+          </div>
           <div
             v-for="account in platformAccounts"
             :key="account.key"
@@ -1415,6 +1564,7 @@ function confirmDataSaverChange() {
               </div>
               <span class="material-symbols-rounded" style="font-size: 20px; opacity: 0.3">chevron_right</span>
             </div>
+            <ClassicalReview />
           </div></Transition>
         </div>
 
@@ -2201,7 +2351,9 @@ function confirmDataSaverChange() {
             <div class="setting-icon-wrap"><span class="material-symbols-rounded">dns</span></div>
             <div class="setting-info">
               <div class="setting-title">{{ t('listen_together.server_url') }}</div>
-              <div class="setting-desc" style="word-break: break-all">{{ ltServerUrl || 'https://neriplayer.hancat.work' }}</div>
+              <div class="setting-desc" style="word-break: break-all" :title="ltServerUrl || DEFAULT_LT_SERVER">
+                {{ ltServerUrl && ltServerUrl !== DEFAULT_LT_SERVER ? ltServerUrl : t('listen_together.default_server') }}
+              </div>
             </div>
             <span class="material-symbols-rounded" style="font-size: 20px; color: var(--md-on-surface-variant)">edit</span>
           </div>
@@ -2215,8 +2367,10 @@ function confirmDataSaverChange() {
               <input
                 type="text"
                 class="lt-url-input"
-                :value="ltServerUrl"
-                @change="ltServerUrl = ($event.target as HTMLInputElement).value.trim() || 'https://neriplayer.hancat.work'"
+                :value="ltServerUrl === DEFAULT_LT_SERVER ? '' : ltServerUrl"
+                :placeholder="t('listen_together.default_server')"
+                :title="ltServerUrl || DEFAULT_LT_SERVER"
+                @change="ltServerUrl = ($event.target as HTMLInputElement).value.trim() || DEFAULT_LT_SERVER"
               />
             </div>
 
@@ -2288,6 +2442,33 @@ function confirmDataSaverChange() {
             <span>{{ t('settings.about') }}</span>
           </div>
 
+          <button type="button" class="setting-card manual-entry" @click="manualPage = 'guide'">
+            <span class="setting-icon-wrap material-symbols-rounded">menu_book</span>
+            <span class="setting-info">
+              <span class="setting-title">使用指南</span>
+              <span class="setting-desc">实机截图与常见问题</span>
+            </span>
+            <span class="material-symbols-rounded">chevron_right</span>
+          </button>
+          <button type="button" class="setting-card manual-entry" @click="movWorkspace.showOnboardingModal = true">
+            <span class="setting-icon-wrap"><MovIcon name="smart" :size="20" /></span>
+            <span class="setting-info">
+              <span class="setting-title">新手引导</span>
+              <span class="setting-desc">重新查看平台关联、Mov. 云同步与上手提示</span>
+            </span>
+            <span class="material-symbols-rounded">chevron_right</span>
+          </button>
+          <div class="setting-card">
+            <div class="setting-icon-wrap"><span class="material-symbols-rounded">system_update_alt</span></div>
+            <div class="setting-info">
+              <div class="setting-title">自动检查更新</div>
+              <div class="setting-desc">{{ releases.status || '启动时从官网下载版本清单，每天最多自动检查一次。' }}</div>
+            </div>
+            <button class="m3-chip sm" :disabled="releases.busy" @click="releases.check(true)">{{ releases.busy ? '检查中…' : '检查更新' }}</button>
+            <button v-if="releases.available" class="m3-chip sm" @click="releases.download()">前往下载</button>
+            <label class="m3-switch"><input type="checkbox" v-model="releases.automatic" /><span class="track"><span class="thumb"></span></span></label>
+          </div>
+          <OpenStatsCard />
           <div class="setting-card about-card" @click="handleVersionTap" style="cursor: pointer">
             <div class="setting-icon-wrap accent">
               <img src="/app-icon.png" alt="Mov." style="width: 24px; height: 24px; border-radius: 4px;" />
@@ -2432,7 +2613,7 @@ function confirmDataSaverChange() {
     <!-- Mov. 官方云同步账号登录/注册对话框 -->
     <Teleport to="body">
       <div v-if="showMovCloudDialog" class="dialog-overlay" @click.self="showMovCloudDialog = false">
-        <div class="dialog-card" style="width: 400px">
+        <div class="dialog-card" style="width: 460px; max-height: 90vh; overflow: auto">
           <h3 class="dialog-title">Mov. 云同步账号</h3>
           <div class="webdav-presets">
             <button
@@ -2453,7 +2634,8 @@ function confirmDataSaverChange() {
             </button>
           </div>
           <p class="field-hint webdav-preset-tip">
-            在手机端与桌面端登录同一 Mov. 账号，即可跨网络自动同步歌单、收藏、最近播放与播放统计，无需手动配置任何服务器地址。
+            登录后自动同步歌单、最近播放和统计。设备名统一为 Mov. Desktop。未加密账号的数据可被服务器读取。
+            <button class="m3-chip sm" type="button" @click="manualPage = 'privacy'">隐私与联网说明</button>
           </p>
           <div class="dialog-field">
             <label>用户名或邮箱</label>
@@ -2467,12 +2649,21 @@ function confirmDataSaverChange() {
             <label>确认密码</label>
             <input v-model="movCloudPasswordConfirm" type="password" placeholder="再次输入密码" @keyup.enter="submitMovCloudAuth" />
           </div>
+          <label class="cloud-choice"><input type="checkbox" v-model="loginHandoff" />跨设备续听，播放时约每分钟更新曲目和进度</label>
+          <template v-if="movCloudMode === 'register'">
+            <label class="cloud-choice"><input type="checkbox" v-model="registerEncrypted" />为新账号开启端到端加密</label>
+            <template v-if="registerEncrypted">
+              <p class="field-hint">请单独保存恢复码。新设备需先登录再输入。恢复码无法找回密码，丢失后可能无法恢复数据。</p>
+              <code class="recovery-code">{{ newCode }}</code>
+              <label class="cloud-choice"><input type="checkbox" v-model="savedCode" />我已将恢复码保存在安全的地方</label>
+            </template>
+          </template>
           <p v-if="syncStore.dialogError" class="dialog-error">{{ syncStore.dialogError }}</p>
           <div class="dialog-actions">
             <button class="dialog-btn" @click="showMovCloudDialog = false">{{ t('settings.cancel') }}</button>
             <button
               class="dialog-btn primary"
-              :disabled="movCloudSubmitting || !movCloudUsername.trim() || movCloudPassword.length < 6"
+              :disabled="movCloudSubmitting || !movCloudUsername.trim() || movCloudPassword.length < 6 || (movCloudMode === 'register' && registerEncrypted && !savedCode)"
               @click="submitMovCloudAuth"
             >
               <span v-if="movCloudSubmitting" class="material-symbols-rounded spinning" style="font-size: 16px">progress_activity</span>
@@ -2483,6 +2674,26 @@ function confirmDataSaverChange() {
       </div>
     </Teleport>
 
+    <Teleport to="body">
+      <div v-if="keyMode" class="dialog-overlay" @click.self="closeKey">
+        <div class="dialog-card" style="width:440px">
+          <h3 class="dialog-title">{{ keyMode === 'create' ? '保存恢复码' : '解锁云同步' }}</h3>
+          <div v-if="keyMode === 'create'">
+            <p class="field-hint">将合并并加密云端音乐库，随后加密续听。旧客户端将无法继续同步。所有其他设备都需要此码，请妥善保管。丢失后可能无法恢复，开启后不能切回明文。</p>
+            <code class="recovery-code">{{ recovery }}</code>
+            <label class="cloud-choice"><input type="checkbox" v-model="savedCode" />已在安全位置保存此码</label>
+          </div>
+          <div v-else class="dialog-field">
+            <label>输入 {{ syncStore.webdav.username }} 的恢复码</label>
+            <input type="password" v-model="recovery" autocomplete="off" placeholder="64 位十六进制恢复码" />
+          </div>
+          <div class="dialog-actions">
+            <button class="dialog-btn" @click="closeKey">取消</button>
+            <button class="dialog-btn primary" :disabled="syncStore.isSyncing || !recovery || (keyMode === 'create' && !savedCode)" @click="applyKey">{{ keyMode === 'create' ? '加密并同步' : '解锁并同步' }}</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
     <!-- WebDAV 配置对话框 -->
     <Teleport to="body">
       <div v-if="showWebDavDialog" class="dialog-overlay" @click.self="showWebDavDialog = false">
@@ -2894,6 +3105,8 @@ function confirmDataSaverChange() {
 }
 
 .about-card { cursor: pointer; }
+.manual-entry { width: 100%; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.manual-entry .setting-desc { display: block; }
 
 .about-copy-btn {
   display: inline-flex;
@@ -2983,6 +3196,7 @@ function confirmDataSaverChange() {
 }
 
 .account-status.connected { color: var(--md-primary); }
+.account-status.failed { color: var(--md-error); }
 
 .account-status-dot {
   width: 6px;
@@ -3437,6 +3651,8 @@ function confirmDataSaverChange() {
   to { opacity: 1; }
 }
 
+.cloud-choice { display:flex; align-items:center; gap:8px; margin:12px 0; font-size:13px; }
+.recovery-code { display:block; user-select:text; overflow-wrap:anywhere; padding:12px; border-radius:10px; margin:10px 0; background:var(--md-surface); }
 .dialog-card {
   background: var(--md-surface-container-high);
   border-radius: var(--radius-xl);

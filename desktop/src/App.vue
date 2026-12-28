@@ -1,25 +1,30 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { usePlayerStore, displayAlbum } from '@/stores/player'
-import SourceInspector from '@/components/SourceInspector.vue'
-import { ClassicalLowPower } from '@/classical'
+import { usePlayerStore } from '@/stores/player'
+import { useDownloadStore } from '@/stores/download'
+import { useTrackDownload } from '@/stores/trackDownload'
+import BiliPartsDialog from '@/components/BiliPartsDialog.vue'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
 import { installGlobalShortcuts } from '@/modules/shortcuts/globalShortcuts'
+import { useHandoffStore } from '@/stores/handoff'
+import { useReleasesStore } from '@/stores/releases'
+import { useOpenStatsStore } from '@/stores/openStats'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
-import { HISTORY_CHANGED_EVENT } from '@/stores/history'
+import { HISTORY_CHANGED_EVENT, useHistoryStore } from '@/stores/history'
 import { useLikedSongsStore } from '@/stores/likedSongs'
+import {
+  isDesktopOnboardingDone,
+  markDesktopOnboardingDone,
+  shouldShowDesktopOnboarding,
+} from '@/modules/onboarding/movOnboarding'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import MiniPlayer from '@/components/MiniPlayer.vue'
-import NowPlaying from '@/components/NowPlaying.vue'
-import SideNav from '@/components/SideNav.vue'
 import AppToast from '@/components/AppToast.vue'
-import TitleBar from '@/components/TitleBar.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import MovRail from '@/components/mov/MovRail.vue'
 import MovTopBar from '@/components/mov/MovTopBar.vue'
@@ -27,7 +32,9 @@ import MovFooter from '@/components/mov/MovFooter.vue'
 import MovSidePanel from '@/components/mov/MovSidePanel.vue'
 import MovListenView from '@/components/mov/MovListenView.vue'
 import MovSleepTimerModal from '@/components/mov/MovSleepTimerModal.vue'
+import MovOnboardingModal from '@/components/mov/MovOnboardingModal.vue'
 import MovOriginalTitleModal from '@/components/mov/MovOriginalTitleModal.vue'
+import MovNeteaseArtistPickerModal from '@/components/mov/MovNeteaseArtistPickerModal.vue'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { setLocale } from '@/i18n'
 import { applyTheme } from '@/utils/theme'
@@ -36,165 +43,36 @@ import { getTrackCoverUrl } from '@/utils/trackCover'
 import { applyDynamicColorFromCover, clearDynamicColor, reapplyDynamicColorForTheme } from '@/utils/colorExtractor'
 import { hasVisiblePlaybackSession } from '@/modules/playback/playbackRequest'
 
-type CoverSnapshot = {
-  rect: { left: number; top: number; width: number; height: number }
-  borderRadius: string
-  src: string
-}
-
-// macOS 标题栏更高（52px，红绿灯垂直居中），根类驱动 --titlebar-height 分支；
-// 与 TitleBar.vue 相同的 navigator 平台判定，窗口在 mount 后才显示，不会闪
 const isMacPlatform = /Mac|iPhone|iPad/.test(
   (navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent
 )
 if (isMacPlatform) document.documentElement.classList.add('platform-mac')
 
 const player = usePlayerStore()
+const downloads = useDownloadStore()
+const trackDownload = useTrackDownload()
 const settingsStore = useSettingsStore()
 const likedSongs = useLikedSongsStore()
 const ws = useMovWorkspaceStore()
 const route = useRoute()
 const router = useRouter()
-const isNowPlayingOpen = ref(false)
-const drawerOpen = ref(false)
-const isMovDesktop = ClassicalLowPower.enabled
-// 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
 const contentRef = ref<HTMLElement | null>(null)
-const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
-const nowPlayingRef = ref<InstanceType<typeof NowPlaying> | null>(null)
-const playerTransitionPulse = ref(0)
-const flipOverlay = ref<CoverSnapshot | null>(null)
-const flipOverlayStyle = ref<Record<string, string> | null>(null)
-const flipTransitionMode = ref<'opening' | 'closing' | null>(null)
-const isFlipAnimating = ref(false)
-const nowPlayingMotionState = ref<'opening' | 'closing' | null>(null)
-const lastCoverSnapshot = ref<{ trackId: string; src: string } | null>(null)
-
 const hasMiniPlayer = computed(() => hasVisiblePlaybackSession(
   player.hasPlaybackSession,
   player.currentTrack?.id,
 ))
-const transitionTrackKey = computed(() => player.currentTrack?.id || 'empty')
-const hideMiniCoverForFlip = computed(() => isFlipAnimating.value)
-const isNowPlayingMotionActive = computed(() => nowPlayingMotionState.value !== null)
-const skipMiniEnter = ref(false)
-const miniTransitionName = computed(() => skipMiniEnter.value ? 'mini-none' : 'mini-enter')
-let flipAnimationFrame = 0
-let flipCleanupTimer: ReturnType<typeof setTimeout> | null = null
-let nowPlayingMotionTimer: ReturnType<typeof setTimeout> | null = null
-
-function cancelFlipAnimation() {
-  if (flipAnimationFrame) {
-    cancelAnimationFrame(flipAnimationFrame)
-    flipAnimationFrame = 0
-  }
-  if (flipCleanupTimer) {
-    clearTimeout(flipCleanupTimer)
-    flipCleanupTimer = null
-  }
-}
-
-function resetFlipState() {
-  cancelFlipAnimation()
-  isFlipAnimating.value = false
-  flipTransitionMode.value = null
-  flipOverlay.value = null
-  flipOverlayStyle.value = null
-}
-
-function scheduleNowPlayingMotionCleanup(delay = 520) {
-  if (nowPlayingMotionTimer) {
-    clearTimeout(nowPlayingMotionTimer)
-  }
-  nowPlayingMotionTimer = setTimeout(() => {
-    nowPlayingMotionTimer = null
-    nowPlayingMotionState.value = null
-  }, delay)
-}
-
-function setFlipStyle(snapshot: CoverSnapshot) {
-  flipOverlayStyle.value = {
-    left: `${snapshot.rect.left}px`,
-    top: `${snapshot.rect.top}px`,
-    width: `${snapshot.rect.width}px`,
-    height: `${snapshot.rect.height}px`,
-    borderRadius: snapshot.borderRadius,
-  }
-}
-
-function runFlipTransition(from: CoverSnapshot, to: CoverSnapshot, mode: 'opening' | 'closing') {
-  cancelFlipAnimation()
-  flipTransitionMode.value = mode
-  flipOverlay.value = from
-  setFlipStyle(from)
-  isFlipAnimating.value = true
-
-  flipAnimationFrame = requestAnimationFrame(() => {
-    flipAnimationFrame = requestAnimationFrame(() => {
-      flipOverlay.value = { ...to, src: from.src || to.src }
-      flipOverlayStyle.value = {
-        left: `${to.rect.left}px`,
-        top: `${to.rect.top}px`,
-        width: `${to.rect.width}px`,
-        height: `${to.rect.height}px`,
-        borderRadius: to.borderRadius,
-      }
-    })
-  })
-
-  flipCleanupTimer = window.setTimeout(() => {
-    flipCleanupTimer = null
-    resetFlipState()
-  }, mode === 'opening' ? 420 : 520)
-}
-
-async function openNowPlaying() {
+function openNowPlaying() {
   if (!hasMiniPlayer.value) return
-  if (isMovDesktop) {
-    ws.setSidePanel(false)
-    ws.listenOpen = true
-    return
-  }
-  // 动画进行中允许打断，避免连点卡住
-  resetFlipState()
-  nowPlayingMotionState.value = 'opening'
-  scheduleNowPlayingMotionCleanup(520)
-  playerTransitionPulse.value = Date.now()
-  drawerOpen.value = false
-  isNowPlayingOpen.value = true
+  ws.setSidePanel(false)
+  ws.listenOpen = true
 }
 
-async function closeNowPlaying() {
-  if (isMovDesktop) {
-    ws.listenOpen = false
-    return
-  }
-  if (!isNowPlayingOpen.value && nowPlayingMotionState.value !== 'opening') return
-  const from = nowPlayingRef.value?.getCoverSnapshot?.() as CoverSnapshot | null
-  if (from?.src && player.currentTrack?.id) {
-    lastCoverSnapshot.value = {
-      trackId: player.currentTrack.id,
-      src: from.src,
-    }
-  }
-  resetFlipState()
-  nowPlayingMotionState.value = 'closing'
-  scheduleNowPlayingMotionCleanup(520)
-  skipMiniEnter.value = true
-  isNowPlayingOpen.value = false
-  await nextTick()
-  requestAnimationFrame(() => { skipMiniEnter.value = false })
+function closeNowPlaying() {
+  ws.listenOpen = false
 }
 
-const miniCoverFallbackSrc = computed(() => {
-  const snapshot = lastCoverSnapshot.value
-  if (!snapshot || snapshot.trackId !== player.currentTrack?.id) return ''
-  return snapshot.src
-})
-
-// 背景图片
 const bgImageStyle = computed(() => {
   const uri = settingsStore.backgroundImageUri
   if (!uri) return null
@@ -222,6 +100,8 @@ function handleBeforeUnload() {
 }
 
 // 关窗流程标志位：flush 完成后 destroy，二次进入直接放行避免死循环
+let stopHandoff: (() => void) | undefined
+let stopOpenStats: (() => void) | undefined
 let closeFlushDone = false
 
 async function handleCloseRequested(event: { preventDefault: () => void }) {
@@ -231,7 +111,7 @@ async function handleCloseRequested(event: { preventDefault: () => void }) {
   try {
     // 同步保存播放器状态 + 等待统计落盘后再真正关窗
     player.flushPlayerState()
-    await usePlaybackStatsStore().flushFinal()
+    await Promise.all([usePlaybackStatsStore().flushFinal(), useHandoffStore().flush()])
   } catch {
     // 落盘失败不阻塞退出
   }
@@ -255,28 +135,46 @@ function scheduleDebouncedSync() {
   }, DEBOUNCE_SYNC_MS)
 }
 
+let pendingFullHistory = false
 function triggerSilentSync() {
   const syncStore = useSyncStore()
-  if (syncStore.isSyncing) return
-  void syncStore.syncAuto(true)
+  if (syncStore.isSyncing) {
+    if (!historyBatchedTimer) historyBatchedTimer = setTimeout(() => {
+      historyBatchedTimer = null
+      triggerSilentSync()
+    }, DEBOUNCE_SYNC_MS)
+    return
+  }
+  const full = pendingFullHistory
+  pendingFullHistory = false
+  if (full) void syncStore.syncAuto(true)
+  else if (syncStore.github.configured && syncStore.github.autoSync) void syncStore.syncGitHub(true)
 }
 
-function scheduleHistorySync() {
+function scheduleHistorySync(event: Event) {
+  const type = (event as CustomEvent).detail?.type
+  if (type === 'sync') return
   const syncStore = useSyncStore()
-  if (syncStore.isSyncing) return
+  const progressOnly = type === 'progress' && syncStore.isMovCloudConnected
+  if (progressOnly && !(syncStore.github.configured && syncStore.github.autoSync)) return
 
   if (!(
     (syncStore.github.configured && syncStore.github.autoSync) ||
     (syncStore.webdav.configured && syncStore.webdav.autoSync)
   )) return
 
-  const delay = syncFrequencyDelayMs(syncStore.syncFrequency)
+  pendingFullHistory ||= !progressOnly
+  // Coalesce rapid track switches and scrubbing before sending the library snapshot.
+  const delay = syncFrequencyDelayMs(syncStore.syncFrequency) ||
+    (type === 'record' && syncStore.isMovCloudConnected ? DEBOUNCE_SYNC_MS : 0)
   if (delay === 0) {
+    if (historyBatchedTimer) clearTimeout(historyBatchedTimer)
+    historyBatchedTimer = null
     triggerSilentSync()
     return
   }
 
-  if (historyBatchedTimer) clearTimeout(historyBatchedTimer)
+  if (historyBatchedTimer) return
   historyBatchedTimer = setTimeout(() => {
     historyBatchedTimer = null
     triggerSilentSync()
@@ -338,6 +236,8 @@ watch(
 
 // 启动时初始化：加载同步配置 + 检查登录状态 + 自动同步
 onMounted(async () => {
+  downloads.initEvents()
+  void downloads.loadDownloads()
   const syncStore = useSyncStore()
   const authStore = useAuthStore()
   window.addEventListener('beforeunload', handleBeforeUnload)
@@ -372,59 +272,53 @@ onMounted(async () => {
       }
     },
     toggleNowPlaying: () => {
-      const opened = isMovDesktop ? ws.listenOpen : isNowPlayingOpen.value
+      const opened = ws.listenOpen
       if (opened) void closeNowPlaying()
       else if (player.hasPlaybackSession) void openNowPlaying()
     },
     expandDetail: () => {
-      const opened = isMovDesktop ? ws.listenOpen : isNowPlayingOpen.value
+      const opened = ws.listenOpen
       // ↑：详情页关闭时展开它；已打开时按旧行为调高音量
       if (!opened && player.hasPlaybackSession) void openNowPlaying()
       else void player.setVolume(Math.max(0, Math.min(1, player.volume + 0.05)))
     },
     collapseDetail: () => {
-      const opened = isMovDesktop ? ws.listenOpen : isNowPlayingOpen.value
+      const opened = ws.listenOpen
       // ↓：详情页打开时收起它；已收起时按旧行为调低音量
       if (opened) void closeNowPlaying()
       else void player.setVolume(Math.max(0, Math.min(1, player.volume - 0.05)))
     },
     toggleInspectorTab: () => {
       if (!player.hasPlaybackSession) return
-      const opened = isMovDesktop ? ws.listenOpen : isNowPlayingOpen.value
+      const opened = ws.listenOpen
       if (opened) document.querySelector<HTMLInputElement>('.mov-queue-filter')?.focus()
-      else if (isMovDesktop) ws.toggleSidePanel()
-      else drawerOpen.value = !drawerOpen.value
+      else ws.toggleSidePanel()
     },
     closeOverlay: () => {
+      if (ws.showOnboardingModal) {
+        markDesktopOnboardingDone()
+        ws.showOnboardingModal = false
+        return true
+      }
+      if (ws.showArtistPickerModal) { ws.closeNeteaseArtistPicker(); return true }
       if (ws.showOriginalTitleModal) { ws.closeOriginalTitleDialog(); return true }
       if (ws.showSleepModal) { ws.showSleepModal = false; return true }
       const commentClose = document.querySelector<HTMLButtonElement>('.comment-overlay .source-heading button')
       if (commentClose) { commentClose.click(); return true }
-      if (isMovDesktop) {
-        if (ws.sidePanelOpen) { ws.setSidePanel(false); return true }
-        if (!ws.listenOpen) return false
-        ws.listenOpen = false
-        return true
-      }
-      if (drawerOpen.value) { drawerOpen.value=false; return true }
-      if (!isNowPlayingOpen.value) return false
-      void closeNowPlaying()
+      if (ws.sidePanelOpen) { ws.setSidePanel(false); return true }
+      if (!ws.listenOpen) return false
+      closeNowPlaying()
       return true
     },
     focusLocal: () => {
-      const panelOpen = isMovDesktop ? (ws.listenOpen || ws.sidePanelOpen) : (isNowPlayingOpen.value || drawerOpen.value)
+      const panelOpen = ws.listenOpen || ws.sidePanelOpen
       const input=document.querySelector<HTMLInputElement>(panelOpen ? '.mov-queue-filter' : 'main [data-shortcut-local],main input[type=search],main .search-bar input,main input[type=text]')
       if (!input) return false
       input.focus(); input.select(); return true
     },
     focusSearch: () => {
-      if (isMovDesktop) {
-        ws.listenOpen = false
-        ws.setSidePanel(false)
-      } else {
-        if (isNowPlayingOpen.value) void closeNowPlaying()
-        drawerOpen.value=false
-      }
+      ws.listenOpen = false
+      ws.setSidePanel(false)
       void router.push({ name: 'explore' }).then(() => {
         requestAnimationFrame(() => {
           const input = document.querySelector<HTMLInputElement>('[data-shortcut-search]')
@@ -438,7 +332,7 @@ onMounted(async () => {
     // 覆盖所有实际存在的弹层根类；旧选择器 .dialog-overlay/.m3-dialog-scrim 均不存在，
     // 导致弹层打开时全局播放快捷键仍生效（UI-002）
     isOverlayOpen: () => document.querySelector(
-      '.m3-dialog-overlay, .atp-overlay, .lt-overlay, .notif-overlay, .debug-dialog-overlay, .mov-modal-backdrop, .dialog-overlay',
+      '.m3-dialog-overlay, .atp-overlay, .bpd-overlay, .lt-overlay, .notif-overlay, .debug-dialog-overlay, .mov-modal-backdrop, .dialog-overlay, .open-stats-overlay',
     ) !== null,
   })
 
@@ -469,6 +363,29 @@ onMounted(async () => {
     ws.init(),
   ])
 
+  // 首次启动新手引导（老用户升级已有账号/历史时静默跳过，避免打扰）
+  if (!isDesktopOnboardingDone()) {
+    let hasQqAuth = false
+    try {
+      const qqId = await invoke<string>('qq_account', { action: 'status', input: null })
+      hasQqAuth = Boolean(qqId)
+    } catch {
+      hasQqAuth = false
+    }
+    const historyStore = useHistoryStore()
+    const shouldShow = shouldShowDesktopOnboarding({
+      completed: false,
+      hasMovCloud: syncStore.isMovCloudConnected || syncStore.webdav.configured,
+      hasAnyPlatformAuth: authStore.isAnyLoggedIn || hasQqAuth,
+      hasPlayHistory: historyStore.entries.length > 0,
+    })
+    if (shouldShow) {
+      ws.showOnboardingModal = true
+    } else {
+      markDesktopOnboardingDone()
+    }
+  }
+
   if (authStore.bilibili.loggedIn) {
     if (ws.feedItems.length > 0) {
       // 已有本地缓存时错峰刷新，避免冷启动瞬间并发大量 B 站接口与首播抢占风控配额
@@ -482,6 +399,10 @@ onMounted(async () => {
     if (loggedIn) void ws.refreshMusicUpdates()
   })
 
+  stopHandoff = useHandoffStore().connect()
+  stopOpenStats = useOpenStatsStore().connect()
+  window.addEventListener('online', syncStore.reconnect)
+  void useReleasesStore().check()
   periodicSyncTimer = setInterval(() => {
     void syncStore.syncAuto(true)
   }, PERIODIC_SYNC_MS)
@@ -499,13 +420,14 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('online', useSyncStore().reconnect)
+  stopHandoff?.()
+  stopOpenStats?.()
   player.flushPlayerState()
   uninstallShortcuts?.()
   uninstallShortcuts = null
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('pagehide', handleBeforeUnload)
-  resetFlipState()
-  if (nowPlayingMotionTimer) clearTimeout(nowPlayingMotionTimer)
   if (debounceSyncTimer) clearTimeout(debounceSyncTimer)
   if (historyBatchedTimer) clearTimeout(historyBatchedTimer)
   if (periodicSyncTimer) clearInterval(periodicSyncTimer)
@@ -520,7 +442,6 @@ onUnmounted(() => {
 <template>
   <!-- Mov. Classical 桌面端布局（严格对齐 Mov-desktop.html 3×3 Grid） -->
   <div
-    v-if="isMovDesktop"
     id="mov-shell"
     :class="{
       'rail-slim': ws.railSlim,
@@ -555,9 +476,16 @@ onUnmounted(() => {
 
     <!-- 睡眠定时器弹层 -->
     <MovSleepTimerModal />
+    <!-- 首次启动新手引导 -->
+    <MovOnboardingModal />
+    <BiliPartsDialog v-if="trackDownload.partsTarget" open download-only
+      :video="trackDownload.partsTarget" @update:open="trackDownload.partsTarget = null" />
 
     <!-- 查看原标题弹层 -->
     <MovOriginalTitleModal />
+
+    <!-- 多歌手选择弹层（网易云） -->
+    <MovNeteaseArtistPickerModal />
 
     <!-- 全局「收藏到歌单」弹窗 -->
     <AddToPlaylistDialog
@@ -568,106 +496,9 @@ onUnmounted(() => {
     <AppToast />
   </div>
 
-  <!-- 原版 NeriPlayer 布局（非 classical-low-power 构建时保留） -->
-  <div
-    v-else
-    class="app-layout"
-    :class="{
-      'app-layout--np-active': isNowPlayingOpen || isNowPlayingMotionActive,
-      'app-layout--np-opening': nowPlayingMotionState === 'opening',
-      'app-layout--np-closing': nowPlayingMotionState === 'closing',
-    }"
-  >
-    <!-- 自定义背景图 -->
-    <div v-if="bgImageStyle" class="app-bg-image" :style="bgImageStyle"></div>
-    <SideNav class="app-side-nav" :class="{ 'app-side-nav--dimmed': isNowPlayingOpen }" />
-    <main
-      ref="contentRef"
-      class="content"
-      :class="{
-        'has-mini-player': hasMiniPlayer,
-        'content--np-dimmed': isNowPlayingOpen,
-      }"
-    >
-      <router-view v-slot="{ Component, route }">
-        <transition name="fade" mode="out-in">
-          <keep-alive :include="['HomeView', 'ExploreView', 'LibraryView']">
-            <component :is="Component" :key="route.path" />
-          </keep-alive>
-        </transition>
-      </router-view>
-    </main>
-
-    <aside v-if="drawerOpen && !isNowPlayingOpen && hasMiniPlayer" class="mov-drawer" aria-label="简介与队列">
-      <button class="mov-drawer-close" @click="drawerOpen=false" aria-label="收起队列" title="收起队列">×</button>
-      <SourceInspector />
-    </aside>
-    <!-- MiniPlayer 动画 -->
-    <transition :name="miniTransitionName">
-      <MiniPlayer
-        v-if="hasMiniPlayer && !isNowPlayingOpen"
-        ref="miniPlayerRef"
-        :cover-hidden-by-flip="hideMiniCoverForFlip"
-        :cover-fallback-src="miniCoverFallbackSrc"
-        :key="`mini:${transitionTrackKey}:${playerTransitionPulse}`"
-        @expand="openNowPlaying()" @queue="drawerOpen = !drawerOpen"
-      />
-    </transition>
-
-    <!-- NowPlaying 全屏覆盖 -->
-    <transition name="slide-up">
-      <NowPlaying
-        v-if="isNowPlayingOpen"
-        ref="nowPlayingRef"
-        hide-header
-        :transition-state="nowPlayingMotionState"
-        @collapse="closeNowPlaying()"
-      />
-    </transition>
-
-    <!-- 顶栏浮于所有内容之上，与播放器融合 -->
-    <TitleBar
-      :force-light="isNowPlayingOpen"
-      :now-playing="isNowPlayingOpen"
-      :has-playback-session="player.hasPlaybackSession"
-      :track-name="player.hasPlaybackSession ? player.currentTrack?.title : ''"
-      :album-name="player.hasPlaybackSession && player.currentTrack?.album ? displayAlbum(player.currentTrack.album) : ''"
-      :transitioning="isNowPlayingOpen || isNowPlayingMotionActive"
-      :transition-state="nowPlayingMotionState"
-      @collapse="closeNowPlaying()"
-      @toggle-more="nowPlayingRef?.toggleMore?.()" @queue="drawerOpen=!drawerOpen"
-    />
-
-    <Transition name="flip-cover-fade">
-      <div
-        v-if="flipOverlay && flipOverlayStyle"
-        class="flip-cover-overlay"
-        :class="{
-          'flip-cover-overlay--opening': flipTransitionMode === 'opening',
-          'flip-cover-overlay--closing': flipTransitionMode === 'closing',
-        }"
-        :style="flipOverlayStyle"
-      >
-        <img :src="flipOverlay.src" class="flip-cover-img" referrerpolicy="no-referrer" />
-      </div>
-    </Transition>
-
-    <AppToast />
-  </div>
 </template>
 
 <style scoped lang="scss">
-.app-layout {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  position: relative;
-  border-radius: var(--radius-lg);
-  padding-top: var(--titlebar-height, 36px); /* 让出顶栏高度（与 TitleBar / mac 红绿灯对齐） */
-  isolation: isolate;
-}
-
 .app-bg-image {
   position: fixed;
   inset: 0;
@@ -679,118 +510,6 @@ onUnmounted(() => {
   /* scale slightly to hide blur edges */
   transform: scale(1.1);
 }
-
-.app-side-nav {
-  position: relative;
-  z-index: 2;
-  transition: opacity 200ms ease;
-
-  &.app-side-nav--dimmed {
-    /* 仅透明度，避免背景缩放干扰详情页纯上滑 */
-    transition: opacity 320ms ease;
-    opacity: 0.55;
-    pointer-events: none;
-  }
-}
-
-.content {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  position: relative;
-  z-index: 2;
-  /* 恢复态用较快的 transition */
-  transition:
-    padding-bottom 300ms var(--ease-standard),
-    opacity 200ms ease;
-
-  /* 预留迷你播放器高度 + 少量余量避开进度条热区；余量过大会在列表下方露出白带 */
-  &.has-mini-player { padding-bottom: calc(var(--mini-player-height, 76px) + 6px); }
-
-  &.content--np-dimmed {
-    /* 仅透明度，禁止缩放/位移 */
-    transition:
-      padding-bottom 300ms var(--ease-standard),
-      opacity 320ms ease;
-    opacity: 0.55;
-    pointer-events: none;
-  }
-}
-
-/* MiniPlayer 入场退场 */
-.mini-enter-enter-active {
-  transition: transform 350ms var(--ease-emphasized-decel),
-              opacity 250ms var(--ease-decelerate),
-              filter 350ms var(--ease-emphasized-decel);
-}
-.mini-enter-leave-active {
-  transition: transform 200ms var(--ease-emphasized-accel),
-              opacity 150ms var(--ease-accelerate),
-              filter 200ms var(--ease-emphasized-accel);
-}
-.mini-enter-enter-from {
-  transform: translateY(100%) scale(0.98);
-  opacity: 0;
-  filter: blur(12px);
-}
-.mini-enter-leave-to {
-  transform: translateY(100%);
-  opacity: 0;
-  filter: blur(10px);
-}
-
-.flip-cover-overlay {
-  position: fixed;
-  z-index: 350;
-  overflow: hidden;
-  pointer-events: none;
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.36);
-  transition:
-    left 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease;
-}
-
-.flip-cover-overlay--opening {
-  box-shadow: none;
-  transition:
-    left 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease;
-}
-
-.flip-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.flip-cover-fade-enter-active,
-.flip-cover-fade-leave-active {
-  transition: opacity 160ms ease;
-}
-
-.flip-cover-fade-enter-from,
-.flip-cover-fade-leave-to {
-  opacity: 0;
-}
-
-.mov-desktop { --mov-rail:clamp(193px,15.65vw,255px); --titlebar-height:60px; --mini-player-height:92px; background:var(--md-background); color:var(--md-on-surface); }
-.mov-drawer { position:absolute; z-index:95; right:0; top:var(--titlebar-height); bottom:var(--mini-player-height); width:min(440px,52vw); display:flex; flex-direction:column; padding:12px 16px 12px; background:var(--md-surface-container); border-left:1px solid var(--md-outline-variant); box-shadow:-12px 0 40px #0004; }
-.mov-drawer-close { position:absolute; top:10px; right:12px; z-index:4; width:28px; height:28px; border-radius:999px; display:flex; align-items:center; justify-content:center; background:none; border:0; color:var(--md-on-surface-variant); font-size:20px; cursor:pointer; }
-.mov-drawer-close:hover { background:var(--md-surface-container-high); color:var(--md-on-surface); }
-.mov-drawer :deep(.si) { padding:0; border:0; }
-.mov-drawer :deep(.source-heading) { padding-right:32px; }
-.mov-desktop :deep(.mini-player) { left:0; border-top:1px solid var(--md-outline-variant); background:var(--md-surface-container); }
-.mov-desktop :deep(.side-nav) { padding-bottom:var(--mini-player-height); }
-@media(max-width:880px){.mov-desktop{--mov-rail:72px; --mini-player-height:80px;}}
 
 /* Mov. Desktop 3×3 网格主壳（严格对齐 Mov-desktop.html） */
 #mov-shell {
@@ -837,88 +556,6 @@ onUnmounted(() => {
   position: relative;
   z-index: 2;
   background: var(--mov-base);
-}
-
-.mov-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  background: rgba(11, 9, 8, 0.72);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.mov-modal-card {
-  width: min(360px, 92vw);
-  background: var(--mov-surface);
-  color: var(--mov-text);
-  border: 1px solid var(--mov-line);
-  border-radius: 10px;
-  padding: 18px 20px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-}
-
-.mov-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-
-  h3 {
-    margin: 0;
-    font: 600 17px/1.2 var(--mov-serif);
-    color: var(--mov-text);
-  }
-}
-
-.mov-modal-close {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--mov-sub);
-  background: none;
-  border: 0;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--mov-hover);
-    color: var(--mov-gold);
-  }
-}
-
-.mov-modal-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mov-modal-option {
-  width: 100%;
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: 7px;
-  border: 1px solid var(--mov-line);
-  background: var(--mov-base);
-  color: var(--mov-low);
-  font-size: 13.5px;
-  cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
-
-  &:hover,
-  &.active {
-    background: var(--mov-tint);
-    border-color: color-mix(in srgb, var(--mov-gold) 45%, transparent);
-    color: var(--mov-gold);
-  }
-
-  &.danger {
-    color: #f28b82;
-  }
 }
 
 @media (max-width: 820px) {

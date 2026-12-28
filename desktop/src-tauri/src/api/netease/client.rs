@@ -85,11 +85,23 @@ pub struct NeteaseClient {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeteaseArtistRef {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NeteaseSearchResult {
     pub id: u64,
     pub name: String,
     pub artists: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_refs: Vec<NeteaseArtistRef>,
     pub album: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<i64>,
     pub duration_ms: u64,
     pub cover_url: Option<String>,
 }
@@ -259,11 +271,10 @@ impl NeteaseClient {
             .map_err(|e| AppError::Api(format!("netease eapi decrypted json: {e}")))
     }
 
-    /// 搜索歌曲（对齐 Android：WEAPI -> 海外解密 -> PC 搜索回退；空结果不再误报失败）
-    pub async fn search(&self, keyword: &str, limit: u32, offset: u32) -> AppResult<Vec<NeteaseSearchResult>> {
+    async fn cloud_search(&self, keyword: &str, kind: &str, limit: u32, offset: u32) -> AppResult<Value> {
         let params = json!({
             "s": keyword,
-            "type": "1",
+            "type": kind,
             "limit": limit.to_string(),
             "offset": offset.to_string(),
             "total": "true",
@@ -289,7 +300,7 @@ impl NeteaseClient {
                             .header("X-Forwarded-For", DEFAULT_REAL_IP)
                             .form(&[
                                 ("s", keyword),
-                                ("type", "1"),
+                                ("type", kind),
                                 ("limit", &limit.to_string()),
                                 ("offset", &offset.to_string()),
                                 ("total", "true"),
@@ -307,23 +318,80 @@ impl NeteaseClient {
             return Err(AppError::Api(format!("NetEase search error ({code}): {msg}")));
         }
 
+        Ok(body)
+    }
+
+    pub async fn search_albums(&self, keyword: &str, limit: u32, offset: u32) -> AppResult<Value> {
+        self.cloud_search(keyword, "10", limit, offset).await
+    }
+
+    pub async fn search(&self, keyword: &str, limit: u32, offset: u32) -> AppResult<Vec<NeteaseSearchResult>> {
+        let body = self.cloud_search(keyword, "1", limit, offset).await?;
         let Some(songs) = body["result"]["songs"].as_array() else {
             return Ok(Vec::new());
         };
 
+        let mut privilege_fees = std::collections::HashMap::<u64, i64>::new();
+        for priv_list in [
+            body["result"]["privileges"].as_array(),
+            body["privileges"].as_array(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for item in priv_list {
+                if let (Some(id), Some(fee)) = (item["id"].as_u64(), item["fee"].as_i64()) {
+                    privilege_fees.insert(id, fee);
+                }
+            }
+        }
+
         let results = songs.iter().filter_map(|s| {
+            let song_id = s["id"].as_u64()?;
+            let raw_artists = s["ar"].as_array().or_else(|| s["artists"].as_array())?;
+            let artists: Vec<String> = raw_artists
+                .iter()
+                .filter_map(|a| a["name"].as_str().map(String::from))
+                .collect();
+            let artist_refs: Vec<NeteaseArtistRef> = raw_artists
+                .iter()
+                .filter_map(|a| {
+                    let id = a["id"].as_u64().filter(|&v| v > 0)?;
+                    let name = a["name"].as_str()?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(NeteaseArtistRef {
+                        id,
+                        name: name.to_string(),
+                    })
+                })
+                .collect();
+            let album_id = s["al"]["id"]
+                .as_u64()
+                .or_else(|| s["album"]["id"].as_u64())
+                .filter(|&v| v > 0);
+            let fee_candidates = [
+                s["fee"].as_i64(),
+                s["privilege"]["fee"].as_i64(),
+                privilege_fees.get(&song_id).copied(),
+            ];
+            let fee = fee_candidates
+                .into_iter()
+                .flatten()
+                .find(|&v| v == 1 || v == 4)
+                .or_else(|| fee_candidates.into_iter().flatten().next());
             Some(NeteaseSearchResult {
-                id: s["id"].as_u64()?,
+                id: song_id,
                 name: s["name"].as_str()?.to_string(),
-                artists: s["ar"].as_array()
-                    .or_else(|| s["artists"].as_array())?
-                    .iter()
-                    .filter_map(|a| a["name"].as_str().map(String::from))
-                    .collect(),
+                artists,
+                artist_refs,
                 album: s["al"]["name"].as_str()
                     .or_else(|| s["album"]["name"].as_str())
                     .unwrap_or("")
                     .to_string(),
+                album_id,
+                fee,
                 duration_ms: s["dt"].as_u64()
                     .or_else(|| s["duration"].as_u64())
                     .unwrap_or(0),
@@ -600,6 +668,8 @@ impl NeteaseClient {
                     .post(format!("{}/api/artist/head/info/get", BASE_URL))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", "https://music.163.com")
+                    .header("X-Real-IP", DEFAULT_REAL_IP)
+                    .header("X-Forwarded-For", DEFAULT_REAL_IP)
                     .form(&[("id", artist_id.to_string())])
             })
             .await?;
@@ -614,6 +684,8 @@ impl NeteaseClient {
                     .post(format!("{}/api/artist/albums/{}", BASE_URL, artist_id))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", "https://music.163.com")
+                    .header("X-Real-IP", DEFAULT_REAL_IP)
+                    .header("X-Forwarded-For", DEFAULT_REAL_IP)
                     .form(&[
                         ("limit", limit.to_string()),
                         ("offset", offset.to_string()),
@@ -638,6 +710,8 @@ impl NeteaseClient {
                     .post(format!("{}/api/v1/artist/songs", BASE_URL))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", "https://music.163.com")
+                    .header("X-Real-IP", DEFAULT_REAL_IP)
+                    .header("X-Forwarded-For", DEFAULT_REAL_IP)
                     .form(&[
                         ("id", artist_id.to_string()),
                         ("private_cloud", "true".into()),
@@ -651,14 +725,34 @@ impl NeteaseClient {
         parse_json_response(resp, "netease artist songs").await
     }
 
-    /// 获取专辑详情
+    /// 获取专辑详情（优先 WEAPI 对齐 Android，失败时回退 plain API）
     pub async fn get_album_detail(&self, album_id: u64) -> AppResult<Value> {
+        let weapi_params = json!({
+            "n": "100000",
+            "s": "8",
+            "csrf_token": ""
+        });
+        if let Ok(body) = self
+            .weapi_post(
+                &format!("{}/weapi/v1/album/{}", INTERFACE_URL, album_id),
+                &weapi_params,
+            )
+            .await
+        {
+            if body["code"].as_i64() == Some(200)
+                && (body["album"].is_object() || body["songs"].is_array())
+            {
+                return Ok(body);
+            }
+        }
         let resp = self
             .send_with_fallback(|client| {
                 client
                     .get(format!("{}/api/v1/album/{}", BASE_URL, album_id))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", "https://music.163.com")
+                    .header("X-Real-IP", DEFAULT_REAL_IP)
+                    .header("X-Forwarded-For", DEFAULT_REAL_IP)
             })
             .await?;
         parse_json_response(resp, "netease album detail").await

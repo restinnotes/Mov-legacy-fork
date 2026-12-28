@@ -6,7 +6,7 @@
 //! （模块路径或调用方显式指定的语义 target，如 `player`、`sync`）。
 //!
 //! 文件持久化受设置项控制：`log_to_file` 为真时追加 Folder target，
-//! 落到 `<data_dir>/NeriPlayer/logs/`。受插件能力限制，文件 target 只能
+//! 落到 `<data_dir>/Mov/logs/`。受插件能力限制，文件 target 只能
 //! 在启动时构建，运行时切换开关需重启生效；日志级别则可运行时调整。
 
 use std::collections::VecDeque;
@@ -140,7 +140,7 @@ pub fn install_panic_hook(app_version: &'static str) {
             .join("
 ");
         let report = format!(
-            "NeriPlayer Desktop crash report
+            "Mov. Desktop crash report
              version: {}
              os: {} {}
              time: {}
@@ -202,11 +202,11 @@ fn rotate_crash_reports(dir: &Path) {
     }
 }
 
-/// 日志文件所在目录：与项目其余数据一致，统一落到 `<data_dir>/NeriPlayer/logs`
-const LOG_SUBDIR: &str = "NeriPlayer";
+/// 日志文件所在目录：统一落到 `<data_dir>/Mov/logs`
+const LOG_SUBDIR: &str = "Mov";
 const LOG_DIR_NAME: &str = "logs";
 /// 日志文件基名（插件自动追加 `.log` 与滚动日期后缀）
-const LOG_FILE_NAME: &str = "neri-player";
+const LOG_FILE_NAME: &str = "mov-desktop";
 /// 单文件大小上限（字节），超过后按滚动策略切分
 const MAX_LOG_FILE_SIZE: u128 = 8 * 1024 * 1024;
 /// 保留最近的日志文件个数
@@ -234,7 +234,7 @@ pub fn log_dir() -> PathBuf {
 }
 
 /// 应用标识（与 tauri.conf.json 的 identifier 保持一致）
-const APP_IDENTIFIER: &str = "moe.ouom.neriplayer.desktop";
+const APP_IDENTIFIER: &str = "moe.ouom.neriplayer.classical.desktop";
 /// tauri-plugin-store 的设置文件名
 const SETTINGS_STORE_FILE: &str = "settings.json";
 /// settings.json 中的顶层键

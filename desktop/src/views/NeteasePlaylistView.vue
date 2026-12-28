@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { useTrackDownload } from '@/stores/trackDownload'
+import { trackRowBindings } from '@/modules/playback/trackRow'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useDownloadStore } from '@/stores/download'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import { useToastStore } from '@/stores/toast'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
@@ -11,8 +15,15 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
+import {
+  navigateToNeteaseArtist,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+  type NeteaseArtistRef,
+} from '@/modules/netease/navigation'
 import {
   createContextMenuItem,
   type ContextMenuActionItem,
@@ -24,13 +35,17 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
+import { parseNeteaseArtistRefs, parseNeteaseTracks } from '@/modules/netease/album'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 
 const props = defineProps<{ isAlbum?: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const downloadStore = useDownloadStore()
+const ws = useMovWorkspaceStore()
+const toast = useToastStore()
 const { t } = useI18n()
 
 const isLoading = ref(true)
@@ -43,6 +58,7 @@ const trackCount = ref(0)
 const playCount = ref(0)
 const description = ref('')
 const creator = ref('')
+const albumArtists = ref<NeteaseArtistRef[]>([])
 const searchQuery = ref('')
 
 const tracks = ref<TrackInfo[]>([])
@@ -54,6 +70,7 @@ interface NeteaseDetailCache {
   playCount: number
   description: string
   creator: string
+  albumArtists?: NeteaseArtistRef[]
   tracks: TrackInfo[]
 }
 
@@ -64,6 +81,7 @@ function applyDetailCache(cache: NeteaseDetailCache) {
   playCount.value = cache.playCount
   description.value = cache.description
   creator.value = cache.creator
+  albumArtists.value = Array.isArray(cache.albumArtists) ? cache.albumArtists : []
   tracks.value = cache.tracks
 }
 
@@ -75,8 +93,24 @@ function saveDetailCache(cacheKey: string) {
     playCount: playCount.value,
     description: description.value,
     creator: creator.value,
+    albumArtists: albumArtists.value,
     tracks: tracks.value,
   })
+}
+
+function openAlbumCreator() {
+  if (!props.isAlbum) return
+  if (albumArtists.value.length === 1) {
+    void navigateToNeteaseArtist(albumArtists.value[0], router, ws)
+    return
+  }
+  if (albumArtists.value.length > 1) {
+    ws.openNeteaseArtistPicker(albumArtists.value)
+    return
+  }
+  if (tracks.value[0]) {
+    void openNeteaseTrackArtist(tracks.value[0], router, ws, toast)
+  }
 }
 
 const filteredTracks = computed(() => {
@@ -157,19 +191,13 @@ async function loadDetail() {
       )
       coverUrl.value = albumCover
       description.value = album.description || ''
-      creator.value = album.artist?.name || ''
+      const parsedAlbumArtists = parseNeteaseArtistRefs(
+        Array.isArray(album.artists) && album.artists.length > 0 ? album.artists : album.artist,
+      )
+      albumArtists.value = parsedAlbumArtists
+      creator.value = parsedAlbumArtists.map(a => a.name).join(' / ') || album.artist?.name || ''
 
-      const songs = data?.songs || []
-      tracks.value = songs.map((s: any) => ({
-        id: `netease:${s.id}`,
-        title: s.name || '',
-        artist: (s.ar || []).map((a: any) => a.name).join(', '),
-        album: s.al?.name || album.name || '',
-        durationMs: s.dt || 0,
-        // 专辑曲目 al.picUrl 常为空，回退到专辑封面
-        coverUrl: resolveNeteaseCover(s.al?.picUrl, s.al?.pic, albumCover) || albumCover,
-        audioUrl: '',
-      }))
+      tracks.value = parseNeteaseTracks(data, id)
       trackCount.value = tracks.value.length
     } else {
       const data = await invoke<any>('get_netease_playlist_detail', { playlistId: id })
@@ -180,17 +208,9 @@ async function loadDetail() {
       playCount.value = pl.playCount || 0
       description.value = pl.description || ''
       creator.value = pl.creator?.nickname || ''
+      albumArtists.value = []
 
-      const songs = pl.tracks || []
-      tracks.value = songs.map((s: any) => ({
-        id: `netease:${s.id}`,
-        title: s.name || '',
-        artist: (s.ar || []).map((a: any) => a.name).join(', '),
-        album: s.al?.name || '',
-        durationMs: s.dt || 0,
-        coverUrl: resolveNeteaseCover(s.al?.picUrl, s.al?.pic),
-        audioUrl: '',
-      }))
+      tracks.value = parseNeteaseTracks(data)
     }
     saveDetailCache(cacheKey)
   } catch (e: any) {
@@ -226,8 +246,13 @@ function playSelected() {
   leaveSelectionMode()
 }
 
+function queueTracks(items: TrackInfo[]) {
+  const added = player.addTracksToQueueEnd(items)
+  toast.show(added ? `已加入 ${added} 首` : '曲目已在队列中')
+}
+
 function queueSelected() {
-  for (const track of selectedTracks.value) player.addToQueueEnd(track)
+  queueTracks(selectedTracks.value)
   leaveSelectionMode()
 }
 
@@ -293,7 +318,7 @@ function openBatchAddToPlaylist() {
 function downloadSelected() {
   const targets = [...selectedTracks.value]
   leaveSelectionMode()
-  for (const track of targets) void downloadStore.downloadTrack(track)
+  downloadStore.downloadTracks(targets)
 }
 
 function addToQueueNext(track: TrackInfo) {
@@ -306,57 +331,18 @@ function addToQueueEnd(track: TrackInfo) {
   player.addToQueueEnd(track)
 }
 
-function downloadTaskStatusText(status?: string) {
-  switch (status) {
-    case 'resolving': return t('download.resolving')
-    case 'downloading': return t('download.downloading')
-    case 'cancelling': return t('download.cancelling')
-    case 'cancelled': return t('download.cancelled')
-    case 'error': return t('download.download_failed')
-    case 'already_exists': return t('download.already_exists')
-    default: return t('download.downloading')
-  }
-}
-
-function trackDownloadLabel(track: TrackInfo) {
-  const task = downloadStore.downloading.get(track.id)
-  if (task) return downloadTaskStatusText(task.status)
-  if (downloadStore.isDownloaded(track.id)) return t('download.redownload')
-  return t('download.download')
-}
-
-function isTrackDownloadDisabled(track: TrackInfo) {
-  if (downloadStore.isDownloading(track.id)) return true
-  return downloadStore.isDownloaded(track.id)
-    && player.currentTrack?.id === track.id
-    && player.isPlayingFromDownload
-}
-
-async function handleTrackDownload(track: TrackInfo) {
-  closeTrackMenu()
-  if (isTrackDownloadDisabled(track)) return
-  if (downloadStore.isDownloaded(track.id)) {
-    await downloadStore.redownloadTrack(track)
-  } else {
-    await downloadStore.downloadTrack(track)
-  }
-}
-
 const trackMenuItems = computed<ContextMenuItem[]>(() => {
   const track = trackMenu.value.track
   return [
     createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
+    ...(!props.isAlbum
+      ? [createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' })]
+      : []),
+    createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
     createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
     createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
     createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
-    createContextMenuItem(
-      track ? trackDownloadLabel(track) : t('download.download'),
-      {
-        id: 'download',
-        icon: 'download',
-        disabled: !track || isTrackDownloadDisabled(track),
-      },
-    ),
+    ...trackDownload.menuItems(track),
   ]
 })
 
@@ -369,6 +355,14 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       closeTrackMenu()
       enterSelectionMode(track)
       break
+    case 'view-album':
+      closeTrackMenu()
+      void openNeteaseTrackAlbum(track, router, ws, toast)
+      break
+    case 'view-artist':
+      closeTrackMenu()
+      void openNeteaseTrackArtist(track, router, ws, toast)
+      break
     case 'play-next':
       addToQueueNext(track)
       break
@@ -379,10 +373,18 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       openAddToPlaylist(track)
       break
     case 'download':
-      void handleTrackDownload(track)
+      closeTrackMenu()
+      void trackDownload.activate(track)
       break
   }
 }
+
+watch(
+  () => [route.params.id, props.isAlbum] as const,
+  () => {
+    void loadDetail()
+  },
+)
 
 onMounted(() => {
   downloadStore.initEvents()
@@ -431,7 +433,14 @@ onMounted(() => {
         </div>
         <div class="hero-info">
           <h1 class="hero-title">{{ playlistName }}</h1>
-          <p v-if="creator" class="hero-creator">{{ creator }}</p>
+          <button
+            v-if="creator && props.isAlbum"
+            type="button"
+            class="hero-creator hero-creator--clickable"
+            title="查看歌手"
+            @click="openAlbumCreator"
+          >{{ creator }}</button>
+          <p v-else-if="creator" class="hero-creator">{{ creator }}</p>
           <p class="hero-meta">
             {{ t('player.track_count', { count: trackCount }) }} · {{ totalDuration }}
             <span v-if="playCount"> · {{ formatPlayCount(playCount) }}</span>
@@ -444,6 +453,12 @@ onMounted(() => {
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
+            </button>
+            <button class="hero-icon-btn" title="全部加入播放队列" :disabled="!tracks.length" @click="queueTracks(tracks)">
+              <span class="material-symbols-rounded">queue_music</span>
+            </button>
+            <button class="hero-icon-btn" title="全部收藏到歌单" :disabled="!tracks.length" @click="ws.openSaveDialog(tracks)">
+              <span class="material-symbols-rounded">playlist_add</span>
             </button>
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
@@ -477,7 +492,7 @@ onMounted(() => {
           class="track-item"
           :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode }"
           :data-track-key="track.id"
-          @click="playTrack(track, index)"
+          v-bind="trackRowBindings(() => playTrack(track, index), selectionMode)"
           @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
         >
           <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(track.id)">
@@ -492,7 +507,10 @@ onMounted(() => {
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
           <div class="track-info">
-            <div class="track-title">{{ track.title }}</div>
+            <div class="track-title-row">
+              <span class="track-title">{{ track.title }}</span>
+              <NeteaseVipBadge :track="track" />
+            </div>
             <div class="track-meta">{{ track.artist }}<template v-if="track.album"> · {{ track.album }}</template></div>
           </div>
           <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
@@ -525,6 +543,35 @@ onMounted(() => {
 
 <style scoped lang="scss">
 @use '@/styles/detail-view.scss' as *;
+
+.hero-creator--clickable {
+  display: inline-block;
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--mov-gold, var(--md-primary));
+    text-decoration: underline;
+  }
+}
+
+.hero-actions { flex-wrap: wrap; }
+
+.track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .track-title {
+    min-width: 0;
+  }
+}
 
 .track-more {
   width: 32px;

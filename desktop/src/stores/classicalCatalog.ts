@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import type { TrackInfo } from './player'
 import { useSettingsStore } from './settings'
+import { applyEdits, emptyReview, type ReviewState } from '@/modules/classical/review'
 import { canonicalBilibiliBvid } from '@/modules/markers/domain'
 import { extractTrackBvid, registerBiliPagesObserver, type BiliVideoPageItem } from '@/modules/playback/biliParts'
 import {
@@ -22,7 +23,8 @@ import { ClassicalDisplayNormalizer } from '@/modules/classical/displayNormalize
 import {
   buildExploreClassicalSearchPlan,
   expandExploreClassicalQueries,
-  matchesClassicalTrackQuery,
+  compileTrackQuery,
+  trackSearchText,
   type ExploreClassicalSearchPlan,
   type ExploreSearchPlatform,
 } from '@/modules/classical/classicalSearch'
@@ -101,6 +103,20 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
   const compiled = shallowRef<CompiledClassicalCatalog | null>(null)
   const loading = ref(false)
   const evidenceGeneration = ref(0)
+  const storageKey = 'mov.classical.review.v1'
+  const review = shallowRef<ReviewState>(emptyReview())
+  function readReview(): ReviewState {
+    const data = localStorage.getItem(storageKey)
+    return data ? JSON.parse(data) : emptyReview()
+  }
+  try { review.value = readReview() } catch { /* Leave damaged storage untouched. */ }
+
+  function saveReview(next: ReviewState) {
+    if (readReview().revision !== next.revision - 1) throw Error('整理记录已变化，请刷新后重试')
+    localStorage.setItem(storageKey, JSON.stringify(next))
+    review.value = next
+    bumpGeneration()
+  }
 
   const recognitionCache = new Map<string, RecordingRecognition>()
   const displayCache = new Map<string, ClassicalDisplayFields>()
@@ -116,37 +132,37 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
   evidenceListeners.add(bumpGeneration)
 
   let fullCatalogStarted = false
+  let fullReady: Promise<void> | undefined
 
   function startFullCatalogUpgrade(bootstrapRaw?: CompiledClassicalCatalog['raw']) {
     if (fullCatalogStarted || compiled.value?.isFull) return
     fullCatalogStarted = true
-    void loadClassicalFullCatalog(bootstrapRaw).then(full => {
+    fullReady = loadClassicalFullCatalog(bootstrapRaw).then(full => {
       if (full) {
+        full.engine.review = r => applyEdits(r, review.value.entries[r.source.id], full.dictionary)
         compiled.value = full
         bumpGeneration()
       }
     })
   }
 
-  function ensureLoaded(): Promise<CompiledClassicalCatalog | null> {
-    if (compiled.value) {
-      startFullCatalogUpgrade(compiled.value.raw)
-      return Promise.resolve(compiled.value)
+  // Opening the home screen only needs original titles. Load the full dictionary
+  // for search, statistics and smart playlists, not on store construction.
+  const bootstrap = loadClassicalBootstrapCatalog().then(result => {
+    if (result && !compiled.value) {
+      compiled.value = result
+      bumpGeneration()
     }
+    return result
+  })
+  async function ensureLoaded() {
     loading.value = true
-    return loadClassicalBootstrapCatalog().then(result => {
-      loading.value = false
-      if (result && !compiled.value) {
-        compiled.value = result
-        bumpGeneration()
-      }
-      startFullCatalogUpgrade(result?.raw)
-      return result
-    })
+    const seed = await bootstrap
+    startFullCatalogUpgrade(seed?.raw)
+    await fullReady
+    loading.value = false
+    return compiled.value
   }
-
-  // Trigger lazy load on store creation (non-blocking, local static asset).
-  void ensureLoaded()
 
   function cacheSet<V>(map: Map<string, V>, key: string, val: V) {
     if (map.size >= MAX_CACHE_ENTRIES) {
@@ -235,6 +251,19 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
     return originalDisplayFields(rawTitle)
   }
 
+  // Weak keys release search text with the list. One input compiles once even
+  // when the list is longer than the bounded recognition/display caches.
+  const searchTexts = new WeakMap<TrackInfo, { signature: string; text: string }>()
+  let lastPlan: { query: string; catalog: typeof compiled.value; match: (text: string) => boolean } | undefined
+  function queryMatcher(query: string) {
+    if (!fullCatalogStarted && !loading.value) void ensureLoaded()
+    const catalog = compiled.value
+    if (!lastPlan || lastPlan.query !== query || lastPlan.catalog !== catalog) {
+      lastPlan = { query, catalog, match: compileTrackQuery(query, catalog) }
+    }
+    return lastPlan.match
+  }
+
   function matchesQuery(
     query: string,
     track: TrackInfo | null | undefined,
@@ -242,8 +271,16 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
   ): boolean {
     if (!query.trim()) return true
     if (!track) return false
-    const display = rawDisplayForTrack(track)
-    return matchesClassicalTrackQuery(query, track, display, compiled.value, extraTexts)
+    const match = queryMatcher(query)
+    const p = track.syncPayload
+    const signature = JSON.stringify([evidenceGeneration.value, track.id, track.source, track.title,
+      track.album, track.artist, p?.album, p?.submissionTitle, p?.page, p?.partNumber,
+      p?.bvid, p?.audioId, p?.audio_id, p?.avid, p?.aid, p?.cid, p?.subAudioId, p?.sub_audio_id, ...extraTexts])
+    const cached = searchTexts.get(track)
+    if (cached?.signature === signature) return match(cached.text)
+    const text = trackSearchText(track, rawDisplayForTrack(track), extraTexts)
+    searchTexts.set(track, { signature, text })
+    return match(text)
   }
 
   function matchesText(
@@ -260,7 +297,7 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
       coverUrl: '',
       audioUrl: '',
     }
-    return matchesClassicalTrackQuery(query, dummyTrack, null, compiled.value, texts)
+    return queryMatcher(query)(trackSearchText(dummyTrack, null, texts))
   }
 
   function expandExploreQueries(
@@ -276,6 +313,8 @@ export const useClassicalCatalogStore = defineStore('classicalCatalog', () => {
   }
 
   return {
+    review,
+    saveReview,
     compiled,
     loading,
     evidenceGeneration,

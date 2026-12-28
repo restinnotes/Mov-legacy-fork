@@ -3,9 +3,9 @@ use std::fs;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-const BUILD_EPOCH_ENV: &str = "NERI_BUILD_EPOCH";
-const BUILD_GIT_SHA_ENV: &str = "NERI_BUILD_GIT_SHA";
-const BUILD_UUID_ENV: &str = "NERI_BUILD_UUID";
+const BUILD_EPOCH_ENV: &str = "MOV_BUILD_EPOCH";
+const BUILD_GIT_SHA_ENV: &str = "MOV_BUILD_GIT_SHA";
+const BUILD_UUID_ENV: &str = "MOV_BUILD_UUID";
 const VERSION_TIMEZONE_OFFSET_SECONDS: u64 = 8 * 60 * 60;
 
 fn main() {

@@ -7,13 +7,14 @@ import { biliDescriptionCredits, biliPartCatalogue, biliPartDescriptionHeading }
 import { normalizeCatalogKey } from './catalogFold.ts'
 import {
   CATALOG_NUMBER_RE,
+  canonicalCatalogueTag,
   ClassicalTitleText,
   findAllMatches,
   findFirstMatch,
   matchEntire,
   singleOrNull,
 } from './classicalTitleText.ts'
-import { TitleWorkResolver, isGenericForm } from './titleWorkResolver.ts'
+import { TitleWorkResolver, isGenericForm, prefixOwnerOf } from './titleWorkResolver.ts'
 import type {
   AliasRef,
   CatalogSpan,
@@ -408,14 +409,70 @@ const NON_NAME_ADJACENT_WORDS = new Set([
 const EXPLICIT_COMPOSER_RE = /(?:作曲(?:者)?|composed by|composer)\s*(?::|：)?\s*$/iu
 const THEME_REFERENCE_PREFIX_RE =
   /(?:(?:variations?\s+)?on\s+a\s+theme\s+(?:of|by)|theme\s+(?:of|by)|hommage\s+[àa]|homage\s+to|in\s+memoriam|über\s+ein\s+thema\s+von)\s+$/iu
+const CHAMBER_FORM_RE = /(?:string|piano)?(?:trio|quartett?|quintet)$|(?:弦乐|钢琴)?[三四五]重奏$/iu
+const CHAMBER_DETAIL_RE = /^[\s,，:：]*(?:全集|全套|全[0-9一二三四五六七八九十]+首|第[0-9一二三四五六七八九十]+|(?:[降升]?[a-g][大小][调調])|(?:nos?|nr|op(?:us)?|d|k[v]?)\.?\s*\d|in\s+[a-g]\b)/iu
+const ENSEMBLE_SEPARATOR_RE = /^[\s】\])）:：\-–—]*$/u
+const CHAMBER_LEAD_RE = /(?:演奏|演绎|演繹|\bplays?|\bcomplete)\s*$/iu
+const PART_NUMBER_RE = /^[\s._-]*(?:\d+|[ivxl]+)(?!\p{L})/iu
+const MONTH_RE = /^(?:january|february|march|april|may|june|july|august|september|october|november|december)$/iu
+const DATE_DAY_RE = /^[\s._-]+\d{1,4}(?!\d)/iu
+const LOCATION_BEFORE_RE = /\b(?:in|at|from|live in)\s+$/iu
+const LOCATION_AFTER_RE = /^\s*(?:recital|radio|conservatory|philharmonic hall)\b/iu
+const THEME_AFTER_RE = /^\s*(?:的)?主[题題][变變]奏/iu
+const HAN_NEIGHBOR_RE = /^[·•・\p{Script=Han}]/iu
+const BIOGRAPHY_RE = /^在[^，。|]{1,20}的[^，。|]{0,5}年|^家的影像/iu
+const EXCLUDED_PERSON_RE = /(?:除了?|不含|不包括|except|excluding)\s*$/iu
+const COMMON_WORD_RE = /^(?:les|her|mia|schon|cher|cl)$/iu
+const ROLE_IN_BRACKETS_RE = /[【\[(（][^】\]）)]*$/iu
+const CATALOGUE_CONTRIBUTOR_RE = /(?:\bBWV\s*\d+|指[挥揮][：:])/iu
+// Full-name aliases whose shorter fragments resolve to different people in the catalog.
+const PERFORMER_ALIASES = new Map([
+  ['滕斯泰特', 'local:tennstedt'], ['格里戈利柯岗', 'wd:Q4225982'],
+  ['josefhofmann', 'wd:Q505921'], ['约瑟夫霍夫曼', 'wd:Q505921'],
+  ['ernstvondohnanyi', 'wd:Q78532'], ['andretchaikovsky', 'wd:Q522997'],
+  ['jaschaspivakovsky', 'wd:Q4431188'], ['雅沙斯皮瓦科夫斯基', 'wd:Q4431188'],
+  ['萨缪尔费因伯格', 'wd:Q1971227'], ['君特旺德', 'wd:Q62692'],
+  ['莫伊塞维奇', 'wd:Q817970'], ['科瓦塞维奇', 'wd:Q1503615'],
+  ['雅科夫菲利尔', 'wd:Q931515'], ['奥拉夫森', 'wd:Q27916341'],
+])
+const PERFORMER_PREFIXES = new Set([...PERFORMER_ALIASES.keys()].flatMap(name =>
+  Array.from({ length: name.length }, (_, i) => name.slice(0, i + 1))))
+const CHINESE_NAME_PART_RE = /^(?:科夫|维奇|拉夫|约翰|雅沙|莫里斯|罗恩|弗朗西斯)$/iu
+const PIECE_LEAD_RE = /^[\s_.:：—–-]*(?:[升降]?[a-g][大小][调調]|(?:小提琴|大提琴|钢琴)?奏[鸣鳴]曲|第[一二三四五六七八九十0-9]+|前奏曲|钢琴协奏曲|[钢鋼][协協]|(?:\d+\s+)?(?:piano\s+)?(?:concertos?|preludes?|[ée]tudes?|sonatina|rhapsody|fantasia|elegy|serenade|sonata|symphony|variations)\b)/iu
+const ARRANGEMENT_ROLE_RE = /^\s+(?:transcription|edition(?!\s+(?:CD|Vol|Disc)))\b/iu
+const TRANSCRIPTION_PAIR_RE = /^\s*(?:_|[-–—\/]|[(（])\s*$/iu
+const RECITAL_LIST_RE = /(?:\brecital\b|[独獨]奏[会會]|[现現][场場][录錄]音|[演弹彈]奏|[现現][场場])/iu
+const BRACKET_CREDIT_RE = /^\s*[\]】）)]/iu
+const RECORDED_COLLECTION_RE = /^[\s:：]*(?:[录錄]音集|[录錄]音合[辑輯]|演奏[选選]集|[遗遺][产產]保全[录錄]|自奏)/iu
+const ARCHIVE_RE = /[遗遺][产產]保全[录錄]|[录錄]音集|\b(?:recordings?|collection)\b/iu
+const ARCHIVE_DUAL_RE = /^[\s_.:：\-–—]*(?:[A-ZÀ-Ž][\p{L}’\x27]+|[一二三四五六七八九十\d]+首|[《“])/iu
+const BRACKET_START_RE = /[【\[]\s*$/iu
+const VOICE_CREDIT_RE = /^\s*(?:自奏|演奏|演[绎繹]|[弹彈]奏|指[挥揮]|plays?\b|conducts?\b)/iu
+const NAME_SEPARATOR_RE = /^\s*(?:,|、|，|和|[与與]|&|and)\s*$/iu
+const PERSON_PLAYS_RE = /^\s+\p{Lu}[\p{L}\-]+\s*(?:演奏|指[挥揮]|plays?\b)/iu
+const ACCOMPANY_RE = /(?:[+]|with|伴奏|合作)\s*$/iu
+const ARRANGER_LEAD_RE = /(?:改[编編]|[编編]曲)\s*$/iu
+const SHORT_RECITAL_RE = /^\s+recital\b/iu
+const DISC_PROGRAM_RE = /(?:\b(?:CD|disc)\s*\d+|\b(?:19|20)\d{2}s?(?:\.\d+){0,2})\s*$/iu
+const DIRECTOR_RE = /(?:[导導]演|directed by|director)\s*[:：]?\s*$/iu
+const DIRECTOR_NOTE_RE = /(?:[导導]演|directed by|director)\s*[:：]?\s*([^\n，,;；]+)/iu
+const MOZART_CATALOGUE_RE = /\bK(?:V)?\.?\s*\d/iu
+const RCA_SET_RE = /\bRCA(?:\b|[专專][辑輯]).{0,48}(?:全集|\bcollection\b)/iu
+const VENUE_RE = /^\s*(?:博物[馆館]|纪念馆|紀念館|音[乐樂][学學]院|音[乐樂][厅廳]|(?:museum|memorial hall|academy of music|conservatory|hall|musikfest|festival)\b)/iu
+const KINSHIP_RE = /^\s*(?:的(?:老[师師]|恩[师師]|[师師][兄弟姐妹]|[导導][师師])|的?(?:得意|女|男|[亲親][传傳]|[一二三四五六七八九十几數数0-9]+位)?(?:弟子|[门門]生|[学學]生)|['’]s\s+(?:pupil|student|disciple|teacher|mentor)\b)/iu
+const COUNTED_FORM_RE = /^\s+(?:piano\s+|orchestral\s+|string\s+)?(?:pieces|quartets|trios|songs|dances|sonatas|symphonies|variations|preludes|etudes)\b/iu
+const NUMBER_WORD_RE = /^(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)$/iu
+const PLAYS_COMPOSER_RE = /(?:演奏|演绎|演繹|\bplays?|\bperforms?)\s*$/iu
+const LISZT_CATALOGUE_RE = /^[^,，;；\n]{0,48}?\bS\.\s*\d{1,3}(?!\d)/iu
+const DUAL_WORK_TITLE_RE = /^(?:交[响響][诗詩]|(?:[练練][习習]曲|狂想曲|奏[鸣鳴]曲)[第《]|\b(?:[ée]tude|rhapsody|sonata)\b)/iu
 const COMPOSER_SEPARATOR_RE = /^\s*[:：｜|‐–—-]\s*/u
 const GENERIC_GENRES = new Set([
   '钢琴协奏曲', '钢琴奏鸣曲', '交响曲', '奏鸣曲', '协奏曲',
   'symphony', 'concerto', 'sonata', 'pianoconcerto', 'pianosonata',
 ])
 const PIECES_RE = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{M}])+(?=(?:1[89]|20)\d{2}(?!\d))|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}])+/gu
-const NAME_GAP_RE = /^[\s_.·•’‘'‐–—-]*$/u
-const NON_CLASSICAL_RE = /装机|裝機|读书会|讀書會|政剧|政劇|v圈|虚拟主播|虛擬主播|游戏实况|遊戲實況|开箱|開箱/iu
+const NAME_GAP_RE = /^[\s_.·•・’‘'‐–—-]*$/u
+const NON_CLASSICAL_RE = /[动動][画畫]短片|[广廣]告[：:]|[编編]程|微[积積]分|字幕制作|加字幕教程|装机|裝機|读书会|讀書會|政剧|政劇|v圈|虚拟主播|虛擬主播|游戏实况|遊戲實況|开箱|開箱/iu
 const PERFORMANCE_ROLE_RE = /^(?:指[挥揮]|[弹彈]奏|演[奏唱]|plays?\b|conducts?\b)/iu
 const PERFORMANCE_CUE_RE =
   /演奏|演出|指挥|指揮|[录錄]音|作品|[选選]集|全集|現場|现场|音乐会|音樂會|独[奏唱]|獨[奏唱]|[钢鋼]琴|[协協]奏|交[响響]|[乐樂]章|奏[鸣鳴]|主[题題][变變]奏|安魂曲|受[难難]曲|[组組]曲|夜曲|[叙敘]事曲|[间間]奏曲|弥撒|彌撒|弥散|赋格|賦格|幻想曲|前奏曲|帕[蒂提]塔|歌[剧劇]|[声聲][乐樂]|[艺藝][术術]歌曲|歌曲|套曲|小提琴|大提琴|管弦|[爱愛][乐樂]|重奏|[练練][习習]曲|[圆圓]舞曲|即[兴興]曲|狂想曲|[诙詼][谐諧]曲|恰空|序曲|康塔塔|平均律|清唱[剧劇]|之歌|首歌|[钢鋼][协協]|小[协協]|大[协協]|[钢鋼]奏|\b(?:symphon\w*|sym\.?|concert\w*|sonat\w*|quartet|quintet|trio|piano|clavier|harpsichord|violin|cello|orchestr\w*|philharmonic|recital|conduct\w*|plays?|sings?|live|record\w*|variations|chaconne|fugue|fantasi[ae]|prelud\w*|partita|suite|mass|requiem|passion|lieder?|ges[äa]ng\w*|cantata|overture|waltz|mazurka|polonaise|impromptu|rhapsody|scherzo|intermezzo|opera|arr\.)\b/iu
@@ -430,12 +487,12 @@ const ORCHESTRA_CREDIT_RE =
   /(?:[\p{Script=Han}]{2,}(?:爱乐|愛樂|交响|交響)[乐樂][团團])|(?:(?:Berlin|Vienna|London|New York|Philharmonia|Concertgebouw)[\w ]* (?:Philharmonic|Symphony|Orchestra))/iu
 const WELL_KNOWN_ARRANGERS = new Set([
   '李斯特', 'liszt', 'franzliszt', '霍洛维茨', 'horowitz', 'vladimirhorowitz',
-  'busoni', 'ferrucciobusoni', '布索尼', 'barshai', '巴尔沙伊', '巴爾沙伊', 'rudolfbarshai',
+  'godowsky', '戈多夫斯基', 'busoni', 'ferrucciobusoni', '布索尼', 'barshai', '巴尔沙伊', '巴爾沙伊', 'rudolfbarshai',
 ])
-const BETWEEN_ARRANGER_RE = /^\s*[-–—/]\s*$/u
+const BETWEEN_ARRANGER_RE = TRANSCRIPTION_PAIR_RE
 const ARRANGEMENT_RE = /改[编編]|編曲|编曲|\b(?:arr\.|arrang\w*|transcri\w*)/iu
 const ARRANGER_PREFIX_RE =
-  /(?:改[编編]|[编編]曲|(?:arr(?:\.|anged)|transcr(?:\.|ibed))(?:\s+for\s+[\p{L}\s]{1,24})?(?:\s+by)?)\s*(?::|：)?\s*$/iu
+  /(?:改[编編]|[编編]曲|(?:orchestrated|arr(?:\.|anged)|transcr(?:\.|ibed))(?:\s+for\s+[\p{L}\s]{1,24})?(?:\s+by)?)\s*(?::|：)?\s*$/iu
 const ARRANGER_SUFFIX_RE = /^\s*(?:改[编編]|[编編]曲)/u
 const CREDIT_ID_RE =
   /(?:matrix|take\s*id|recording\s*id|录音编号|錄音編號|矩阵号|矩陣號)\s*(?::|：|#)?\s*([A-Z0-9]+(?:[-./]|:)[A-Z0-9.-]+)/giu
@@ -558,6 +615,66 @@ function emptyRecognition(kind: ContentKind, source: PlayableSource, extra?: Par
   }
 }
 
+// Filter person aliases before longest-match masking. Artist tags and extracted credits
+// bypass this test. A rejected ensemble must leave its composer prefix available.
+function isTitleCredit(ref: AliasRef, key: string, text: string, start: number, end: number, hits: CatalogSpan[]): boolean {
+  const after = text.slice(end)
+  if (key === 'part' && PART_NUMBER_RE.test(after) && /^part$/i.test(text.slice(start, end))) return false
+  if (ref.kind === 'composer') {
+    if (/^\d+$/.test(key) || (NUMBER_WORD_RE.test(key) && COUNTED_FORM_RE.test(after))) return false
+    if (key === 'les' && /^\s+\p{Ll}/u.test(after)) return false
+    // Short transliterations can be syllables of a longer name (康斯坦丁, 威尔瑟).
+    if ((key === '斯坦' || key === '威尔') && /^\p{Script=Han}/u.test(after)) return false
+  }
+  if (ref.kind === 'performer' && CHAMBER_FORM_RE.test(key)) {
+    const prefix = key.replace(CHAMBER_FORM_RE, '')
+    if (!hits.some(h => h.start === start && h.key === prefix && h.refs.some(r => r.kind === 'composer'))) return true
+    if (CHAMBER_DETAIL_RE.test(after) || CHAMBER_LEAD_RE.test(text.slice(0, start))) return false
+    // “Végh Quartet – Beethoven Quartet” vs “Végh Quartet & Beethoven Quartet”.
+    if (!after.trim() && hits.some(h => h.end <= start && CHAMBER_FORM_RE.test(h.key) &&
+        h.refs.some(r => r.kind === 'performer' && r.id !== ref.id) &&
+        ENSEMBLE_SEPARATOR_RE.test(text.slice(h.end, start)))) return false
+  }
+  return true
+}
+
+// Apply these checks to a complete name. Dropping a long match earlier would expose
+// its shorter surname again (e.g. Clara Schumann's pupils -> Schumann).
+function contextualTitleRefs(text: string, hit: CatalogSpan): AliasRef[] {
+  const { start, end, key, refs } = hit
+  const before = text.slice(0, start)
+  const after = text.slice(end)
+  const spoken = text.slice(start, end)
+  if ((MONTH_RE.test(key) && DATE_DAY_RE.test(after)) ||
+      (key === 'moscow' && (LOCATION_BEFORE_RE.test(before) || LOCATION_AFTER_RE.test(after)))) return []
+  if (key === 'thecollection') return []
+  // The catalog assigns a harpsichord role to film director Jean-Pierre Ponnelle.
+  if (key === 'jeanpierreponnelle' && !VOICE_CREDIT_RE.test(after)) return []
+  const workOnly = () => refs.filter(r => r.kind === 'work')
+  if ((key === 'emma' && PERSON_PLAYS_RE.test(after)) ||
+      (key === 'ninorota' && SHORT_RECITAL_RE.test(after)) ||
+      (key === 'kreisler' && /^\s+(?:Sch[oö]n|La |Allegretto|Andantino|Caprice|Praeludium|Preghiera|Sicilienne)/iu.test(after)) ||
+      (key === 'cl' && /^c\.\s*l$/iu.test(spoken))) return workOnly()
+  if (KINSHIP_RE.test(after) || VENUE_RE.test(after) || BIOGRAPHY_RE.test(after) ||
+      EXCLUDED_PERSON_RE.test(before) || THEME_AFTER_RE.test(after)) return workOnly()
+  if (CHINESE_NAME_PART_RE.test(key) &&
+      (HAN_NEIGHBOR_RE.test(before.slice(-1)) || HAN_NEIGHBOR_RE.test(after))) return workOnly()
+  if ((key === '拉图' && before.endsWith('查') && after.startsWith('斯特拉')) ||
+      (key === '特纳' && before.endsWith('福')) || (key === '西班牙' && after.startsWith('花园')) ||
+      (key === '阿德莱德' && LISZT_CATALOGUE_RE.test(after)) ||
+      (key === 'tchaikovsky' && /andr[ée]\s+$/iu.test(before))) return workOnly()
+  // An article or a lyric token is not a dotted stage name (Les, her, mia).
+  if ((COMMON_WORD_RE.test(spoken)) || key === 'tannhauser' ||
+      (key === 'siegfried' && refs.some(r => r.kind === 'work')) ||
+      (key === 'domingo' && /san\s+$/iu.test(before)) ||
+      (key === 'seven' && /^\s+veils\b/iu.test(after))) return workOnly()
+  if (CATALOGUE_CONTRIBUTOR_RE.test(before) && ROLE_IN_BRACKETS_RE.test(before) &&
+      (before.includes('/') || after.includes('/') || after.includes('&') || /\bBWV\s*\d+/iu.test(before))) {
+    return refs.filter(r => r.kind !== 'composer')
+  }
+  return refs
+}
+
 export class RecognitionEngine {
   private readonly records: ClassicalDictionary
   private readonly prefixCheck: ((prefix: string) => boolean) | null
@@ -585,14 +702,21 @@ export class RecognitionEngine {
         if (j > i && !NAME_GAP_RE.test(raw.slice(units[j - 1].end, units[j].start))) break
         joined += units[j].key
         if (joined.length > 128) break
-        if (this.prefixCheck && !this.prefixCheck(joined)) break
+        if (this.prefixCheck && !this.prefixCheck(joined) &&
+            !PERFORMER_PREFIXES.has(joined)) break
         if (joined.length < 2) continue
-        if (this.records.possible(joined)) {
+        const preferred = PERFORMER_ALIASES.get(joined)
+        if (preferred || this.records.possible(joined)) {
           const start = units[i].start
           const end = units[j].end
-          const candidates = this.records.alias(joined).filter(ref => {
-            if (ref.kind !== 'work') return true
-            return !workExclusions.some(ex => start <= ex.end - 1 && end > ex.start)
+          const refs = this.records.alias(joined)
+          const aliases = preferred && this.records.performer(preferred)
+            ? [...refs.filter(r => r.kind !== 'performer'), { kind: 'performer', id: preferred }]
+            : refs
+          const candidates = aliases.filter(ref => {
+            if (joined === 'mozartadagio' && MOZART_CATALOGUE_RE.test(raw.slice(end))) return false
+            if (ref.kind === 'work') return !workExclusions.some(ex => start < ex.end && end > ex.start)
+            return fieldIndex >= 2 || isTitleCredit(ref, joined, raw, start, end, hits)
           })
           if (candidates.length > 0) {
             hits.push({ start, end, key: joined, refs: candidates, field: fieldIndex })
@@ -613,10 +737,57 @@ export class RecognitionEngine {
       }
       if (overlaps) continue
       for (let p = hit.start; p < hit.end; p++) masked[p] = 1
-      accepted.push(hit)
+      const refs = fieldIndex < 2 ? contextualTitleRefs(raw, hit) : hit.refs
+      if (refs.length) accepted.push({ ...hit, refs })
     }
     accepted.sort((a, b) => a.start - b.start)
     return accepted
+  }
+
+  private titleRoles(hit: CatalogSpan, spans: CatalogSpan[], text: string, parentCast: Set<string>): CatalogSpan {
+    const { start, end, refs } = hit
+    const before = text.slice(0, start)
+    const after = text.slice(end)
+    const cast = refs.filter(r => r.kind === 'performer')
+    const composers = refs.filter(r => r.kind === 'composer')
+    // The RCA album collection identifies Arthur. A bare surname remains ambiguous.
+    if (RCA_SET_RE.test(text) && cast.some(r => r.id === 'local:arthur-rubinstein') &&
+        (hit.key === 'rubinstein' || hit.key === '鲁宾斯坦')) {
+      return { ...hit, refs: cast.filter(r => r.id === 'local:arthur-rubinstein') }
+    }
+    if (!cast.length || !composers.length) return hit
+    const castOnly = () => ({ ...hit, refs: refs.filter(r => r.kind !== 'composer') })
+    const composerOnly = () => ({ ...hit, refs: refs.filter(r => r.kind !== 'performer') })
+    if (VOICE_CREDIT_RE.test(after) || RECORDED_COLLECTION_RE.test(after) ||
+        (BRACKET_START_RE.test(before) && BRACKET_CREDIT_RE.test(after) && !PIECE_LEAD_RE.test(after.trim().slice(1))) ||
+        (parentCast.size === 1 && cast.some(r => parentCast.has(r.id)) &&
+          before.trim() === '' && COMPOSER_SEPARATOR_RE.test(after) && !WORK_CUE_RE.test(after))) return castOnly()
+    if (composers.length !== 1 || ACCOMPANY_RE.test(before)) return hit
+    const id = composers[0].id
+    // A named archive performer and a work by another pianist are separate credits.
+    const otherCast = parentCast.size === 1 && !parentCast.has(id)
+    const paired = spans.some(s => s.end <= start && s.refs.some(r => r.kind === 'composer') &&
+      NAME_SEPARATOR_RE.test(text.slice(s.end, start)))
+    if (id === 'local:liszt' || id === 'local:anton-rubinstein' ||
+        (paired && (RECITAL_LIST_RE.test(before) || otherCast)) ||
+        (DISC_PROGRAM_RE.test(before) && (PIECE_LEAD_RE.test(after) || /^\s*&/u.test(after))) ||
+        (PIECE_LEAD_RE.test(after) && (!before.trim() || otherCast || BRACKET_CREDIT_RE.test(before.trim().slice(-1)))) ||
+        (otherCast && (id === 'local:rachmaninoff' || id === 'local:busoni') &&
+          (ARCHIVE_DUAL_RE.test(after) || RECITAL_LIST_RE.test(before) || /\bof\s+$/iu.test(before))) ||
+        (otherCast && ARCHIVE_DUAL_RE.test(after) && /\b(?:18|19|20)\d{2}\b/u.test(before) &&
+          (after.includes('Op.') || /^\s+From\s/iu.test(after))) ||
+        (before.trimEnd().endsWith('(') && after.trimStart().startsWith(')') && otherCast && spans.some(s => s.end < start && s.refs.some(r => parentCast.has(r.id))))) {
+      return composerOnly()
+    }
+    return hit
+  }
+
+  review?: (record: RecordingRecognition) => RecordingRecognition
+
+  // Corrections belong to listening aggregates only. Keep ordinary track metadata independent.
+  recognizeListening(source: PlayableSource): RecordingRecognition {
+    const record = this.recognize(source)
+    return this.review?.(record) ?? record
   }
 
   recognize(source: PlayableSource): RecordingRecognition {
@@ -631,11 +802,27 @@ export class RecognitionEngine {
       .join('\n')
     const desc = biliDescriptionCredits(source.description, source.partIndex)
 
-    if (ClassicalTitleText.isLecture(headings, part)) return emptyRecognition('LECTURE', source)
     if (NON_CLASSICAL_RE.test(headings)) return emptyRecognition('NON_CLASSICAL', source)
+    if (ClassicalTitleText.isLecture(headings, part)) return emptyRecognition('LECTURE', source)
 
     const fields = [part, parent, desc, source.artistCredit.slice(0, 384)]
     const byField = fields.map((text, idx) => this.matches(text, idx))
+    const emptyCast = new Set<string>()
+    byField[1] = byField[1].map(h => this.titleRoles(h, byField[1], parent, emptyCast))
+    const parentCast = new Set(byField[1].flatMap(h => h.refs.filter(r => r.kind === 'performer').map(r => r.id)))
+    byField[0] = byField[0].map(h => this.titleRoles(h, byField[0], part, parentCast))
+
+    // A lone movement heading (e.g. “Burial”) can collide with a mononymous artist.
+    // Only defer to a parent that names both a work and its catalogue's composer.
+    if (byField[0].length === 1 && /^[a-z]+$/iu.test(part.trim()) &&
+        byField[0][0].refs.every(r => r.kind === 'composer')) {
+      const mark = singleOrNull(findAllMatches(CATALOG_NUMBER_RE, parent))
+      const owner = mark && prefixOwnerOf(canonicalCatalogueTag(mark.groups[0] ?? ''))
+      if (owner && byField[1].some(h => h.refs.some(r => r.kind === 'composer' && r.id === owner)) &&
+          byField[1].some(h => h.refs.some(r => r.kind === 'work' && this.records.work(r.id)?.composerId === owner))) {
+        byField[0] = []
+      }
+    }
 
     const partHasUniqueWork = byField[0].some(hit => {
       if (GENERIC_GENRES.has(hit.key) || isGenericForm(hit.key)) return false
@@ -770,7 +957,7 @@ export class RecognitionEngine {
 
     const evidenceText = fields.join('\n')
     const titleEvidence = sharedParent || part.trim().length === 0 ? headings : part
-    const basicCue = PERFORMANCE_CUE_RE.test(evidenceText) || findFirstMatch(CATALOG_NUMBER_RE, evidenceText) !== null
+    const basicCue = ARCHIVE_RE.test(evidenceText) || PERFORMANCE_CUE_RE.test(evidenceText) || findFirstMatch(CATALOG_NUMBER_RE, evidenceText) !== null
     const candidates = new Set<string>()
     const arrange = new Set<string>()
     const arrangeHits = new Set<CatalogSpan>()
@@ -787,7 +974,8 @@ export class RecognitionEngine {
         (WELL_KNOWN_ARRANGERS.has(hit.key) || ARRANGEMENT_RE.test(fieldText))
       if (
         paired ||
-        ARRANGER_PREFIX_RE.test(before.slice(-28)) ||
+        (ARRANGER_PREFIX_RE.test(before.slice(-28)) && !(prev && ARRANGER_LEAD_RE.test(fieldText.slice(prev.end, hit.start)))) ||
+        ARRANGEMENT_ROLE_RE.test(fieldText.slice(hit.end)) ||
         ARRANGER_SUFFIX_RE.test(fieldText.slice(hit.end, hit.end + 12))
       ) {
         arrangeHits.add(hit)
@@ -859,6 +1047,8 @@ export class RecognitionEngine {
         const cat = findFirstMatch(CATALOG_NUMBER_RE, tail)
         const catAtStart = cat && cat.start === 0 ? cat : null
         const mCompIds = new Set(m.refs.filter(r => r.kind === 'composer').map(r => r.id))
+        const owner = catAtStart && prefixOwnerOf(canonicalCatalogueTag(catAtStart.groups[0] ?? ''))
+        if (owner && !mCompIds.has(owner)) return false
         const sameFieldWork = byField[m.field].some(
           h =>
             h.start >= m.end &&
@@ -869,6 +1059,9 @@ export class RecognitionEngine {
               return w !== null && mCompIds.has(w.composerId)
             }),
         )
+        const inComposerList =
+          onlyComposer.some(h => h.field === m.field && h.end < m.start && /^\s*[,，、]\s*$/u.test(text.slice(h.end, m.start))) &&
+          onlyComposer.some(h => h.field === m.field && h.start > m.end && /^\s*[,，、]\s*$/u.test(text.slice(m.end, h.start)))
         const leadingSeparatedWork =
           onlyComposer.length === 0 &&
           hasComposerSep &&
@@ -877,6 +1070,10 @@ export class RecognitionEngine {
           (hasWorkMarker(tail) || sameFieldWork)
         return (
           tail.startsWith('作曲') ||
+          inComposerList ||
+          PLAYS_COMPOSER_RE.test(text.slice(0, m.start)) ||
+          DUAL_WORK_TITLE_RE.test(tail) ||
+          (mCompIds.has('local:liszt') && LISZT_CATALOGUE_RE.test(tail)) ||
           leadingSeparatedWork ||
           (onlyComposer.length === 0 && !PERFORMANCE_ROLE_RE.test(tail.slice(0, 20)) && sameFieldWork) ||
           EXPLICIT_COMPOSER_RE.test(text.slice(Math.max(0, m.start - 24), m.start)) ||
@@ -898,7 +1095,7 @@ export class RecognitionEngine {
     })
     const selectedSet = new Set(selected)
 
-    const resolved = new TitleWorkResolver(this.records).resolve(
+    const { works: resolved, composerHint } = new TitleWorkResolver(this.records).resolve(
       fields,
       all,
       selected,
@@ -908,6 +1105,7 @@ export class RecognitionEngine {
     const works = new Map<string, Work>()
     for (const w of resolved) works.set(w.id, w)
     const compIds = [...new Set([...selected.flatMap(chosenIds), ...resolved.map(w => w.composerId)])]
+    if (!compIds.length && composerHint) compIds.push(composerHint)
     const compIdSet = new Set(compIds)
     const confirmedComposers = compIds
       .map(id => this.records.composer(id))
@@ -920,11 +1118,16 @@ export class RecognitionEngine {
       [...new Set(preliminaryYears.filter(y => y.kind === 'RECORDING').map(y => y.year))],
     )
 
+    const director = DIRECTOR_NOTE_RE.exec(source.description)?.[1]
     for (const m of all) {
       if (arrangeHits.has(m) || selectedSet.has(m)) continue
+      if (m.field < 2 && m.refs.some(r => r.kind === 'work' && works.has(r.id))) continue
       const fieldText = fields[m.field]
       const spoken = fieldText.slice(m.start, m.end)
-      if (GENERIC_ORCHESTRA_ALIASES.has(m.key)) {
+      if (GENERIC_ORCHESTRA_ALIASES.has(m.key) && !(
+        m.key.startsWith('爱乐') && /指[挥揮]\s*$/u.test(fieldText.slice(0, m.start)) &&
+        [...performers.values()].some(p => p.roles.has('conductor'))
+      )) {
         candidates.add(spoken)
         continue
       }
@@ -932,10 +1135,16 @@ export class RecognitionEngine {
         candidates.add(spoken)
         continue
       }
+      const independentCredit = m.field === 3 || (m.field === 1 && ARCHIVE_RE.test(parent)) ||
+        BRACKET_START_RE.test(fieldText.slice(0, m.start)) && BRACKET_CREDIT_RE.test(fieldText.slice(m.end)) ||
+        VOICE_CREDIT_RE.test(fieldText.slice(m.end))
+      if (m.field < 3 && (DIRECTOR_RE.test(fieldText.slice(0, m.start)) ||
+          (director && normalizeCatalogKey(director) === m.key))) continue
       const possibles = m.refs
-        .filter(r => r.kind === 'performer' && !compIdSet.has(r.id) && !arrange.has(r.id))
+        .filter(r => r.kind === 'performer' && (independentCredit || (!compIdSet.has(r.id) && !arrange.has(r.id))))
         .map(r => this.records.performer(r.id))
-        .filter((p): p is Performer => p !== null && !p.roles.has('institution'))
+        .filter((p): p is Performer => p !== null && !p.roles.has('institution') &&
+          (independentCredit || !confirmedComposers.some(c => c.name === p.name)))
       if (possibles.some(p => p.creditOnly)) {
         candidates.add(spoken)
         continue

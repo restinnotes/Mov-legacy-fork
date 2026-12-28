@@ -5,6 +5,26 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+// 新安装使用 Mov/data。旧版的歌单、同步基线和凭据必须始终使用同一个目录。
+pub(crate) fn user_data_dir() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let base = dirs_next::data_dir().unwrap_or_else(|| PathBuf::from("."));
+        resolve_user_data_dir(&base)
+    })
+    .clone()
+}
+
+fn resolve_user_data_dir(base: &Path) -> PathBuf {
+    let current = base.join("Mov").join("data");
+    let legacy = base.join("NeriPlayer");
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
+}
+
 /// 生成同目录临时文件路径（rename 跨文件系统会失败，必须同目录）
 fn temp_path_for(path: &Path) -> PathBuf {
     let mut name = path
@@ -90,8 +110,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mov_logs_do_not_hide_existing_user_data() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let current = base.join("Mov/data");
+        assert_eq!(resolve_user_data_dir(base), current);
+        let legacy = base.join("NeriPlayer");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(base.join("Mov/logs")).unwrap();
+        assert_eq!(resolve_user_data_dir(base), legacy);
+        std::fs::create_dir(&current).unwrap();
+        assert_eq!(resolve_user_data_dir(base), current);
+    }
+
+    #[test]
     fn atomic_write_creates_and_replaces() {
-        let dir = std::env::temp_dir().join(format!("neri-fsutil-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-fsutil-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("data.json");
         atomic_write(&path, b"one").unwrap();
@@ -110,7 +144,7 @@ mod tests {
 
     #[test]
     fn quarantine_moves_file_aside() {
-        let dir = std::env::temp_dir().join(format!("neri-fsutil-q-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-fsutil-q-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("broken.json");
         std::fs::write(&path, b"garbage").unwrap();
@@ -124,7 +158,7 @@ mod tests {
     #[test]
     fn private_write_sets_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("neri-fsutil-p-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-fsutil-p-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("secret.bin");
         atomic_write_private(&path, b"s").unwrap();

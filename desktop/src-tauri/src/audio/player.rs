@@ -1,9 +1,12 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{
+    BufferSize, Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+    SupportedBufferSize,
+};
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -26,16 +29,28 @@ const REMOTE_PREPARE_TIMEOUT: Duration = Duration::from_secs(12);
 const REMOTE_SEEK_TIMEOUT: Duration = Duration::from_secs(45);
 const LOCAL_PREBUFFER: Duration = Duration::from_millis(80);
 const GROWING_PREBUFFER: Duration = Duration::from_millis(800);
-const REMOTE_PREBUFFER: Duration = Duration::from_millis(400);
+const REMOTE_PREBUFFER: Duration = Duration::from_millis(320);
 const REBUFFER_TARGET: Duration = Duration::from_millis(1_500);
 // 音效/倍速切换后的短恢复目标：避免 underrun 后卡 1.5s
 const EFFECTS_RECOVER_TARGET: Duration = Duration::from_millis(120);
-const PCM_CAPACITY: Duration = Duration::from_secs(4);
-const DECODE_IDLE_SLEEP: Duration = Duration::from_millis(2);
-const READY_POLL: Duration = Duration::from_millis(20);
+// 提高 PCM 环形缓冲到 6 秒（48kHz 立体声 f32 仅约 2.3 MiB），在快起播的同时增强抗抖动余量
+const PCM_CAPACITY: Duration = Duration::from_secs(6);
+const DECODE_BATCH_FRAMES: usize = 256;
+const DECODE_IDLE_SLEEP: Duration = Duration::from_millis(8);
+const READY_POLL: Duration = Duration::from_millis(15);
 const FADE_STEP: Duration = Duration::from_millis(10);
-// 默认输出设备切换检测周期（仅在播放中触发，暂停或空闲时不唤醒控制线程）
-const DEFAULT_DEVICE_CHECK_INTERVAL: Duration = Duration::from_millis(1_000);
+// Windows WASAPI 共享模式目标设备缓冲（64ms 吸收调度抖动，同时保持暂停/切歌低延迟；
+// 设备不支持 Fixed 时自动回退到 BufferSize::Default）
+#[cfg(target_os = "windows")]
+const TARGET_OUTPUT_BUFFER_MS: u64 = 64;
+// 音量/淡入淡出逐样本平滑窗（消除拉音量条与 10ms 阶梯淡化产生的 zipper 噪点）
+const GAIN_RAMP_MS: u64 = 5;
+// 欠载或突然静音时的微淡出时长（避免波形高位归零产生「啪」声爆音）
+const DECLICK_FADE_MS: u64 = 3;
+// 回调实时缓冲分块上限（帧数），保证热路径绝不动态扩容堆内存
+const CALLBACK_SCRATCH_FRAMES: usize = 4_096;
+// 默认输出设备切换检测周期（仅在播放中触发；热拔插由 DeviceLost 回调立即处理）
+const DEFAULT_DEVICE_CHECK_INTERVAL: Duration = Duration::from_millis(2_500);
 const ANALYSIS_FRAME_SIZE: usize = 2_048;
 const PLAYBACK_SUPERSEDED: &str = "Playback request superseded";
 const SEEK_SUPERSEDED: &str = "Seek request superseded";
@@ -43,6 +58,129 @@ const SEEK_SUPERSEDED: &str = "Seek request superseded";
 // request_seek 里递增代际与发送命令之间只隔几条语句，正常几微秒内可达；
 // 宽限只兜发送线程被调度延迟的极端情况，超时则回滚旧位置，绝不悬空
 const SEEK_ADOPT_GRACE: Duration = Duration::from_millis(200);
+
+const PRIORITY_MODE_DEFAULT: u8 = 0;
+const PRIORITY_MODE_MMCSS_PRO_AUDIO: u8 = 1;
+const PRIORITY_MODE_MMCSS_AUDIO: u8 = 2;
+const PRIORITY_MODE_TIME_CRITICAL: u8 = 3;
+
+fn priority_mode_label(mode: u8) -> &'static str {
+    match mode {
+        PRIORITY_MODE_MMCSS_PRO_AUDIO => "MMCSS:ProAudio",
+        PRIORITY_MODE_MMCSS_AUDIO => "MMCSS:Audio",
+        PRIORITY_MODE_TIME_CRITICAL => "Win32:TIME_CRITICAL",
+        _ => "default",
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_audio_priority {
+    use super::{
+        PRIORITY_MODE_DEFAULT, PRIORITY_MODE_MMCSS_AUDIO, PRIORITY_MODE_MMCSS_PRO_AUDIO,
+        PRIORITY_MODE_TIME_CRITICAL,
+    };
+    use std::ffi::c_void;
+
+    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+
+    #[link(name = "avrt")]
+    extern "system" {
+        fn AvSetMmThreadCharacteristicsW(
+            task_name: *const u16,
+            task_index: *mut u32,
+        ) -> *mut c_void;
+        fn AvRevertMmThreadCharacteristics(avrt_handle: *mut c_void) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
+    }
+
+    /// 绑定当前 WASAPI 回调线程到 Windows MMCSS 音频调度类别。
+    ///
+    /// cpal 0.15.3 存在已知缺陷：`boost_current_thread_priority` 把 `GetCurrentThreadId()`
+    /// 误当作线程句柄传给 `SetThreadPriority`，导致调用始终失败、音频输出线程停留在普通优先级，
+    /// 极易被 WebView2 或后台任务抢占造成 30~75ms 回调空洞和爆音。
+    /// 本守卫在回调首次执行时于 `cpal_wasapi_out` 线程内注册 MMCSS，流销毁时在同线程释放。
+    pub(super) struct AudioThreadPriorityGuard {
+        avrt_handle: *mut c_void,
+    }
+
+    // 仅在音频回调线程内构造与销毁，移动进线程前始终为 Option::None
+    unsafe impl Send for AudioThreadPriorityGuard {}
+
+    impl AudioThreadPriorityGuard {
+        pub(super) fn boost() -> (Self, u8) {
+            for (name, mode) in [
+                ("Pro Audio\0", PRIORITY_MODE_MMCSS_PRO_AUDIO),
+                ("Audio\0", PRIORITY_MODE_MMCSS_AUDIO),
+            ] {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                let mut task_index: u32 = 0;
+                // SAFETY: wide 为 NUL 结尾 UTF-16 字符串，task_index 指向有效内存
+                let handle =
+                    unsafe { AvSetMmThreadCharacteristicsW(wide.as_ptr(), &mut task_index) };
+                if !handle.is_null() {
+                    return (
+                        Self {
+                            avrt_handle: handle,
+                        },
+                        mode,
+                    );
+                }
+            }
+            // SAFETY: GetCurrentThread 返回当前线程伪句柄，始终有效
+            let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            let mode = if ok != 0 {
+                PRIORITY_MODE_TIME_CRITICAL
+            } else {
+                PRIORITY_MODE_DEFAULT
+            };
+            (
+                Self {
+                    avrt_handle: std::ptr::null_mut(),
+                },
+                mode,
+            )
+        }
+    }
+
+    impl Drop for AudioThreadPriorityGuard {
+        fn drop(&mut self) {
+            if !self.avrt_handle.is_null() {
+                // SAFETY: avrt_handle 来自同线程 AvSetMmThreadCharacteristicsW
+                unsafe {
+                    let _ = AvRevertMmThreadCharacteristics(self.avrt_handle);
+                }
+            }
+        }
+    }
+}
+
+/// 无锁播放健康诊断计数器：音频回调热路径只做松弛原子更新，零锁零分配零日志
+struct PlaybackDiagnostics {
+    callback_count: AtomicU64,
+    max_callback_gap_us: AtomicU64,
+    callback_overruns: AtomicU64,
+    underrun_count: AtomicU64,
+    actual_buffer_frames: AtomicU32,
+    priority_mode: AtomicU8,
+}
+
+impl PlaybackDiagnostics {
+    fn new() -> Self {
+        Self {
+            callback_count: AtomicU64::new(0),
+            max_callback_gap_us: AtomicU64::new(0),
+            callback_overruns: AtomicU64::new(0),
+            underrun_count: AtomicU64::new(0),
+            actual_buffer_frames: AtomicU32::new(0),
+            priority_mode: AtomicU8::new(PRIORITY_MODE_DEFAULT),
+        }
+    }
+}
 
 #[derive(Clone)]
 struct GenerationToken {
@@ -227,6 +365,7 @@ struct PlaybackShared {
     wake: Condvar,
     /// 设备失效只上报一次：cpal 错误回调可能连续触发多次
     device_lost: AtomicBool,
+    diagnostics: PlaybackDiagnostics,
 }
 
 impl PlaybackShared {
@@ -292,7 +431,34 @@ struct OutputDeviceProfile {
     device: Device,
     config: StreamConfig,
     sample_format: SampleFormat,
+    preferred_buffer_frames: Option<u32>,
     name: String,
+}
+
+fn select_preferred_buffer_frames(
+    sample_rate: u32,
+    supported_range: &SupportedBufferSize,
+) -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        let target = duration_to_frames(
+            Duration::from_millis(TARGET_OUTPUT_BUFFER_MS),
+            sample_rate,
+        )
+        .min(u32::MAX as usize) as u32;
+        match *supported_range {
+            SupportedBufferSize::Range { min, max } if max > 0 => {
+                let clamped = target.clamp(min.max(1), max);
+                (clamped > 0).then_some(clamped)
+            }
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (sample_rate, supported_range);
+        None
+    }
 }
 
 impl OutputDeviceProfile {
@@ -308,11 +474,16 @@ impl OutputDeviceProfile {
             .default_output_config()
             .map_err(|error| format!("Could not query output format: {error}"))?;
         let sample_format = supported.sample_format();
+        let preferred_buffer_frames = select_preferred_buffer_frames(
+            supported.sample_rate().0,
+            supported.buffer_size(),
+        );
         let config = supported.into();
         Ok(Self {
             device,
             config,
             sample_format,
+            preferred_buffer_frames,
             name,
         })
     }
@@ -385,9 +556,46 @@ impl PlaybackSession {
 
     fn stop(&mut self) {
         self.source.abort_if_stream();
-        self.shared.cancelled.store(true, Ordering::Release);
+        let was_cancelled = self.shared.cancelled.swap(true, Ordering::AcqRel);
         self.shared.wake.notify_all();
         let _ = self.stream.pause();
+        if !was_cancelled {
+            let diag = &self.shared.diagnostics;
+            let callbacks = diag.callback_count.load(Ordering::Relaxed);
+            if callbacks > 0 {
+                let buf_frames = diag.actual_buffer_frames.load(Ordering::Relaxed);
+                let buf_ms = f64::from(buf_frames) * 1_000.0 / f64::from(self.shared.sample_rate.max(1));
+                let max_gap_us = diag.max_callback_gap_us.load(Ordering::Relaxed);
+                let overruns = diag.callback_overruns.load(Ordering::Relaxed);
+                let underruns = diag.underrun_count.load(Ordering::Relaxed);
+                let priority = priority_mode_label(diag.priority_mode.load(Ordering::Relaxed));
+                if overruns > 0 || underruns > 0 {
+                    log::warn!(
+                        target: "cpal-output",
+                        "session diagnostics generation={}, callbacks={}, buffer_frames={} ({:.1}ms), priority={}, max_gap_us={}, overruns={}, underruns={}",
+                        self.playback_generation,
+                        callbacks,
+                        buf_frames,
+                        buf_ms,
+                        priority,
+                        max_gap_us,
+                        overruns,
+                        underruns,
+                    );
+                } else {
+                    log::info!(
+                        target: "cpal-output",
+                        "session diagnostics generation={}, callbacks={}, buffer_frames={} ({:.1}ms), priority={}, max_gap_us={}, overruns=0, underruns=0",
+                        self.playback_generation,
+                        callbacks,
+                        buf_frames,
+                        buf_ms,
+                        priority,
+                        max_gap_us,
+                    );
+                }
+            }
+        }
         if let Some(worker) = self.worker.take() {
             if worker.is_finished() {
                 let _ = worker.join();
@@ -411,14 +619,99 @@ impl Drop for PlaybackSession {
     }
 }
 
+// 高质量带限重采样器（24-tap Kaiser 窗 Sinc 多相滤波器）
+//
+// 相比线性插值（44.1kHz -> 48kHz 仅约 -25~-35dB 阻带衰减，古典钢琴/弦乐高频易生
+// 混叠与毛刺），24-tap Kaiser (beta=8.0) 多相表在 >80dB 阻带抑制下保持极低 CPU 占用
+// （整张表约 25 KiB 完整驻留 L1 缓存），并在同采样率 1.0x 倍速下零损耗位透传。
+const SINC_HALF_TAPS: usize = 12;
+const SINC_TAPS: usize = SINC_HALF_TAPS * 2;
+const SINC_RING_SLOTS: usize = 32; // >= SINC_TAPS 且为 2 的幂，用于位掩码索引
+const SINC_RING_MASK: usize = SINC_RING_SLOTS - 1;
+const SINC_PHASES: usize = 256;
+const SINC_KAISER_BETA: f64 = 8.0;
+
+/// 零阶第一类修正贝塞尔函数 I0(x)，用于生成 Kaiser 窗
+fn bessel_i0(x: f64) -> f64 {
+    let mut sum = 1.0;
+    let mut term = 1.0;
+    let half_x_sq = (x * 0.5) * (x * 0.5);
+    for k in 1..=25 {
+        let kf = k as f64;
+        term *= half_x_sq / (kf * kf);
+        sum += term;
+        if term < sum * 1e-15 {
+            break;
+        }
+    }
+    sum
+}
+
+/// 构建多相 Kaiser-Sinc 滤波系数表：(SINC_PHASES + 1) × SINC_TAPS
+/// 额外多 1 行（phase = 1.0）以便在相邻相位之间做线性插值，消除相位量化噪底
+fn build_sinc_table(cutoff: f64) -> Vec<f32> {
+    let cutoff = cutoff.clamp(0.15, 0.96);
+    let inv_i0_beta = 1.0 / bessel_i0(SINC_KAISER_BETA);
+    let half = SINC_HALF_TAPS as f64;
+    let mut table = vec![0.0f32; (SINC_PHASES + 1) * SINC_TAPS];
+
+    for p in 0..=SINC_PHASES {
+        let frac = p as f64 / SINC_PHASES as f64;
+        let row = &mut table[p * SINC_TAPS..(p + 1) * SINC_TAPS];
+        let mut weights = [0.0f64; SINC_TAPS];
+        let mut sum = 0.0f64;
+
+        for (k, weight) in weights.iter_mut().enumerate() {
+            // 槽位 k 对应源样本 x[n - (SINC_HALF_TAPS - 1) + k]，评估点为 n + frac
+            let d = (SINC_HALF_TAPS as i32 - 1 - k as i32) as f64 + frac;
+            let u = d / half;
+            let window = if u.abs() >= 1.0 {
+                0.0
+            } else {
+                let arg = (1.0 - u * u).max(0.0).sqrt();
+                bessel_i0(SINC_KAISER_BETA * arg) * inv_i0_beta
+            };
+            let x = std::f64::consts::PI * d * cutoff;
+            let sinc = if x.abs() < 1e-12 {
+                cutoff
+            } else {
+                x.sin() / (std::f64::consts::PI * d)
+            };
+            let w = sinc * window;
+            *weight = w;
+            sum += w;
+        }
+
+        // 每相位单独归一化 DC 增益为 1.0，杜绝直流/低频幅度纹波
+        let inv_sum = if sum.abs() > 1e-12 { 1.0 / sum } else { 1.0 };
+        for (dst, &w) in row.iter_mut().zip(weights.iter()) {
+            *dst = (w * inv_sum) as f32;
+        }
+    }
+
+    table
+}
+
 struct FrameResampler {
     source: Box<dyn PcmSource>,
     source_rate: u32,
-    current: Vec<f32>,
-    next: Vec<f32>,
+    source_channels: usize,
+    /// 环形延迟线：SINC_RING_SLOTS 帧 × source_channels（交错）
+    ring: Vec<f32>,
+    /// 延迟线起始槽位（逻辑槽位 k=0 在 ring 中的帧索引）
+    ring_head: usize,
+    /// 单帧读取缓冲（用于零损耗透传与延迟线推入）
+    temp_frame: Vec<f32>,
+    /// 单帧源声道卷积结果缓冲（用于多声道映射，避免热路径分配）
+    resampled_src: Vec<f32>,
+    /// 多相 Sinc 系数表，仅在需要重采样或截止频率显著变化时构建
+    sinc_table: Vec<f32>,
+    table_cutoff: f64,
     phase: f64,
     initialized: bool,
     source_ended: bool,
+    /// 源 EOF 后延迟线中尚未经过核中心的剩余真实帧数
+    eof_frames_left: usize,
     finished: bool,
 }
 
@@ -429,15 +722,22 @@ impl FrameResampler {
         Self {
             source,
             source_rate,
-            current: vec![0.0; source_channels],
-            next: vec![0.0; source_channels],
+            source_channels,
+            ring: vec![0.0; SINC_RING_SLOTS * source_channels],
+            ring_head: 0,
+            temp_frame: vec![0.0; source_channels],
+            resampled_src: vec![0.0; source_channels],
+            sinc_table: Vec::new(),
+            table_cutoff: 0.0,
             phase: 0.0,
             initialized: false,
             source_ended: false,
+            eof_frames_left: 0,
             finished: false,
         }
     }
 
+    #[inline]
     fn read_source_frame(source: &mut dyn PcmSource, frame: &mut [f32]) -> bool {
         for sample in frame {
             let Some(value) = source.next() else {
@@ -448,48 +748,156 @@ impl FrameResampler {
         true
     }
 
-    fn initialize(&mut self) -> bool {
+    #[inline]
+    fn zero_ring_slot(&mut self, logical_slot: usize) {
+        let idx = (self.ring_head + logical_slot) & SINC_RING_MASK;
+        let base = idx * self.source_channels;
+        self.ring[base..base + self.source_channels].fill(0.0);
+    }
+
+    fn ensure_sinc_table(&mut self, step: f64) {
+        // 上采样（如 44.1k -> 48k）截止在 0.96 Nyquist 保留完整高频；
+        // 下采样或倍速 > 1.0 时按 step 收缩截止频率防止混叠
+        let target_cutoff = if step > 1.0 {
+            (0.94 / step).clamp(0.15, 0.96)
+        } else {
+            0.96
+        };
+        if self.sinc_table.is_empty() || (target_cutoff - self.table_cutoff).abs() > 0.015 {
+            self.sinc_table = build_sinc_table(target_cutoff);
+            self.table_cutoff = target_cutoff;
+        }
+    }
+
+    fn initialize_sinc(&mut self) -> bool {
         if self.initialized {
             return !self.finished;
         }
-        if !Self::read_source_frame(self.source.as_mut(), &mut self.current) {
+        self.ring.fill(0.0);
+        self.ring_head = 0;
+
+        // 逻辑槽位 0..SINC_HALF_TAPS-1 填零（起始前导）；
+        // SINC_HALF_TAPS-1..SINC_TAPS 填入首批最多 SINC_HALF_TAPS + 1 帧真实音频，
+        // 使第 0 个输出帧的核中心精确落在源样本 0，无额外起播相位偏移。
+        let first_slot = SINC_HALF_TAPS - 1;
+        let mut loaded = 0usize;
+        for slot in first_slot..SINC_TAPS {
+            if Self::read_source_frame(self.source.as_mut(), &mut self.temp_frame) {
+                let idx = (self.ring_head + slot) & SINC_RING_MASK;
+                let base = idx * self.source_channels;
+                self.ring[base..base + self.source_channels].copy_from_slice(&self.temp_frame);
+                loaded += 1;
+            } else {
+                self.source_ended = true;
+                break;
+            }
+        }
+        if loaded == 0 {
             self.finished = true;
             return false;
         }
-        if !Self::read_source_frame(self.source.as_mut(), &mut self.next) {
-            self.next.copy_from_slice(&self.current);
-            self.source_ended = true;
+        if self.source_ended {
+            self.eof_frames_left = loaded;
         }
         self.initialized = true;
         true
     }
 
+    fn advance_one_source_frame(&mut self) {
+        // 环形窗口右移 1 帧：旧逻辑槽 0 被淘汰，新逻辑槽 SINC_TAPS - 1 填入下一帧
+        self.ring_head = (self.ring_head + 1) & SINC_RING_MASK;
+        if self.source_ended {
+            self.zero_ring_slot(SINC_TAPS - 1);
+            if self.eof_frames_left <= 1 {
+                self.eof_frames_left = 0;
+                self.finished = true;
+            } else {
+                self.eof_frames_left -= 1;
+            }
+            return;
+        }
+        if Self::read_source_frame(self.source.as_mut(), &mut self.temp_frame) {
+            let idx = (self.ring_head + (SINC_TAPS - 1)) & SINC_RING_MASK;
+            let base = idx * self.source_channels;
+            self.ring[base..base + self.source_channels].copy_from_slice(&self.temp_frame);
+        } else {
+            self.zero_ring_slot(SINC_TAPS - 1);
+            self.source_ended = true;
+            // 刚把最后一帧真实样本从槽 SINC_TAPS-1 推到 SINC_TAPS-2，
+            // 核中心（SINC_HALF_TAPS-1）后方恰好还剩 SINC_HALF_TAPS 帧真实样本
+            self.eof_frames_left = SINC_HALF_TAPS;
+        }
+    }
+
     fn next_frame(&mut self, output_rate: u32, speed: f32, output: &mut [f32]) -> bool {
-        if self.finished || !self.initialize() {
+        if self.finished {
             return false;
         }
 
-        let phase = self.phase as f32;
+        let clamped_speed = speed.clamp(0.25, 3.0);
         let output_channels = output.len();
-        for (channel, sample) in output.iter_mut().enumerate() {
-            let current = channel_sample(&self.current, channel, output_channels);
-            let next = channel_sample(&self.next, channel, output_channels);
-            *sample = current + (next - current) * phase;
+
+        // 同采样率 1.0x 且尚未进入重采样状态时走零损耗位透传快路径
+        if !self.initialized
+            && self.source_rate == output_rate
+            && (clamped_speed - 1.0).abs() < 1e-6
+        {
+            if !Self::read_source_frame(self.source.as_mut(), &mut self.temp_frame) {
+                self.finished = true;
+                return false;
+            }
+            for (channel, sample) in output.iter_mut().enumerate() {
+                *sample = channel_sample(&self.temp_frame, channel, output_channels);
+            }
+            return true;
         }
 
-        self.phase += f64::from(self.source_rate) * f64::from(speed.clamp(0.25, 3.0))
+        if !self.initialize_sinc() {
+            return false;
+        }
+
+        let step = f64::from(self.source_rate) * f64::from(clamped_speed)
             / f64::from(output_rate.max(1));
-        while self.phase >= 1.0 {
+        self.ensure_sinc_table(step);
+
+        // 相位插值：从预计算多相表取相邻两行做线性插值
+        let phase_scaled = self.phase.clamp(0.0, 1.0) * SINC_PHASES as f64;
+        let phase_idx = (phase_scaled as usize).min(SINC_PHASES - 1);
+        let phase_frac = (phase_scaled - phase_idx as f64) as f32;
+        let row0 = &self.sinc_table[phase_idx * SINC_TAPS..(phase_idx + 1) * SINC_TAPS];
+        let row1 = &self.sinc_table[(phase_idx + 1) * SINC_TAPS..(phase_idx + 2) * SINC_TAPS];
+
+        let src_ch = self.source_channels;
+        if src_ch == 2 {
+            let mut acc_l = 0.0f32;
+            let mut acc_r = 0.0f32;
+            for k in 0..SINC_TAPS {
+                let w = row0[k] + (row1[k] - row0[k]) * phase_frac;
+                let base = ((self.ring_head + k) & SINC_RING_MASK) * 2;
+                acc_l += self.ring[base] * w;
+                acc_r += self.ring[base + 1] * w;
+            }
+            self.resampled_src[0] = acc_l;
+            self.resampled_src[1] = acc_r;
+        } else {
+            self.resampled_src.fill(0.0);
+            for k in 0..SINC_TAPS {
+                let w = row0[k] + (row1[k] - row0[k]) * phase_frac;
+                let base = ((self.ring_head + k) & SINC_RING_MASK) * src_ch;
+                for ch in 0..src_ch {
+                    self.resampled_src[ch] += self.ring[base + ch] * w;
+                }
+            }
+        }
+
+        for (channel, sample) in output.iter_mut().enumerate() {
+            *sample = channel_sample(&self.resampled_src, channel, output_channels);
+        }
+
+        self.phase += step;
+        while self.phase >= 1.0 && !self.finished {
             self.phase -= 1.0;
-            if self.source_ended {
-                self.finished = true;
-                break;
-            }
-            self.current.copy_from_slice(&self.next);
-            if !Self::read_source_frame(self.source.as_mut(), &mut self.next) {
-                self.next.copy_from_slice(&self.current);
-                self.source_ended = true;
-            }
+            self.advance_one_source_frame();
         }
         true
     }
@@ -827,6 +1235,7 @@ impl PlayerEngine {
         if let Ok(mut params) = self.effects_params.lock() {
             params.loudness_gain_mb = millibels.clamp(0, 1_500);
         }
+        AudioEffectsParams::notify_changed();
         let _ = self.cmd_tx.send(AudioCmd::InvalidateProcessedBuffer);
     }
 
@@ -834,6 +1243,7 @@ impl PlayerEngine {
         if let Ok(mut params) = self.effects_params.lock() {
             params.normalize_volume = enabled;
         }
+        AudioEffectsParams::notify_changed();
         let _ = self.cmd_tx.send(AudioCmd::InvalidateProcessedBuffer);
     }
 
@@ -844,6 +1254,7 @@ impl PlayerEngine {
                 params.eq_band_levels_mb[index] = value.clamp(-1_500, 1_500);
             }
         }
+        AudioEffectsParams::notify_changed();
         let _ = self.cmd_tx.send(AudioCmd::InvalidateProcessedBuffer);
     }
 
@@ -851,6 +1262,7 @@ impl PlayerEngine {
         if let Ok(mut params) = self.effects_params.lock() {
             params.reset();
         }
+        AudioEffectsParams::notify_changed();
         let _ = self.cmd_tx.send(AudioCmd::InvalidateProcessedBuffer);
     }
 
@@ -2267,6 +2679,7 @@ fn prepare_session(
         wake_lock: Mutex::new(()),
         wake: Condvar::new(),
         device_lost: AtomicBool::new(false),
+        diagnostics: PlaybackDiagnostics::new(),
     });
 
     log::info!(
@@ -2291,15 +2704,16 @@ fn prepare_session(
         operation_generation.clone(),
     )?;
     let output_started = Instant::now();
-    let stream = match build_output_stream(
+    let (stream, used_buffer_size) = match build_output_stream(
         &output.device,
         config,
+        output.preferred_buffer_frames,
         output.sample_format,
         Arc::clone(&shared),
         loopback_tx.clone(),
         expected_generation,
     ) {
-        Ok(stream) => stream,
+        Ok(result) => result,
         Err(error) => {
             shared.cancelled.store(true, Ordering::Release);
             shared.wake.notify_all();
@@ -2324,11 +2738,12 @@ fn prepare_session(
 
     log::info!(
         target: "cpal-output",
-        "prepared {} on {}: {} Hz, {} ch, target={}ms, decoder={}ms, output={}ms, wait={}ms, total={}ms",
+        "prepared {} on {}: {} Hz, {} ch, output_buf={:?}, target={}ms, decoder={}ms, output={}ms, wait={}ms, total={}ms",
         source.label(),
         output.name,
         sample_rate,
         channels,
+        used_buffer_size,
         source.prebuffer_duration().as_millis(),
         decoder_ms,
         output_ms,
@@ -2400,10 +2815,12 @@ fn spawn_decode_worker(
         .name("audio-decode".into())
         .spawn(move || {
             let mut converter = FrameResampler::new(source);
-            let mut frame = vec![0.0; shared.channels];
+            let channels = shared.channels.max(1);
+            let mut batch = vec![0.0f32; DECODE_BATCH_FRAMES * channels];
             let mut analyzer = AudioAnalyzer::new();
             analyzer.configure(shared.sample_rate, ANALYSIS_FRAME_SIZE);
             let mut analysis = Vec::with_capacity(ANALYSIS_FRAME_SIZE);
+            let analysis_enabled = !crate::classical::ClassicalLowPower::is_audio_level_disabled();
 
             let mut frames_pushed = 0u64;
             let mut exit_reason = "source_eof";
@@ -2413,47 +2830,77 @@ fn spawn_decode_worker(
                     .as_ref()
                     .is_none_or(GenerationToken::is_current)
             {
-                if shared.ring.writable_samples() < shared.channels {
+                let writable_frames = shared.ring.writable_samples() / channels;
+                if writable_frames == 0 {
                     if shared.paused.load(Ordering::Acquire) {
-                        // 暂停期间输出回调不消费 ring，2ms 忙眠纯耗电；
-                        // 改用 condvar 有界等待，resume/stop 会 notify 立即唤醒。
-                        // 保守选 20ms 上限：即便错过通知，恢复时 ring 是满的
-                        // （4 秒容量），20ms 的解码延迟不可能造成欠载
+                        // 暂停期间输出回调不消费 ring，改用 condvar 有界等待，
+                        // resume/stop 会 notify 立即唤醒。
                         if let Ok(guard) = shared.wake_lock.lock() {
                             let _ = shared
                                 .wake
-                                .wait_timeout(guard, Duration::from_millis(20));
+                                .wait_timeout(guard, Duration::from_millis(25));
                         } else {
                             thread::sleep(DECODE_IDLE_SLEEP);
                         }
                     } else {
+                        // 环形缓冲有 6 秒储备，满载时 8ms 休眠只消耗 ~0.13% 储备，
+                        // 比 2ms 忙眠减少 75% 线程唤醒
                         thread::sleep(DECODE_IDLE_SLEEP);
                     }
                     continue;
                 }
-                if !converter.next_frame(shared.sample_rate, shared.speed.load(), &mut frame) {
+
+                let target_frames = writable_frames.min(DECODE_BATCH_FRAMES);
+                let speed = shared.speed.load();
+                let mut produced_frames = 0usize;
+                let mut exhausted = false;
+                for frame_idx in 0..target_frames {
+                    let offset = frame_idx * channels;
+                    if !converter.next_frame(
+                        shared.sample_rate,
+                        speed,
+                        &mut batch[offset..offset + channels],
+                    ) {
+                        exhausted = true;
+                        break;
+                    }
+                    if analysis_enabled {
+                        analysis.push(batch[offset]);
+                        if analysis.len() >= ANALYSIS_FRAME_SIZE {
+                            let result = analyzer.analyze_frame(&analysis);
+                            SharedAudioLevel::try_update(
+                                &shared_level,
+                                result.level,
+                                result.beat_impulse,
+                            );
+                            analysis.clear();
+                        }
+                    }
+                    produced_frames += 1;
+                }
+
+                if produced_frames > 0 {
+                    let total_samples = produced_frames * channels;
+                    let mut pushed = 0usize;
+                    while pushed < total_samples {
+                        let n = shared.ring.try_push_samples(&batch[pushed..total_samples]);
+                        if n == 0 {
+                            if shared.cancelled.load(Ordering::Acquire) {
+                                break;
+                            }
+                            thread::yield_now();
+                        } else {
+                            pushed += n;
+                        }
+                    }
+                    frames_pushed = frames_pushed.saturating_add(produced_frames as u64);
+                    shared.update_buffering_state();
+                }
+
+                if exhausted {
                     exit_reason = "decoder_exhausted";
                     break;
                 }
-                if !shared.ring.try_push_frame(&frame) {
-                    thread::yield_now();
-                    continue;
-                }
-                frames_pushed = frames_pushed.saturating_add(1);
-
-                if !crate::classical::ClassicalLowPower::is_audio_level_disabled() {
-                    analysis.push(frame[0]);
-                    if analysis.len() >= ANALYSIS_FRAME_SIZE {
-                        let result = analyzer.analyze_frame(&analysis);
-                        SharedAudioLevel::try_update(
-                            &shared_level,
-                            result.level,
-                            result.beat_impulse,
-                        );
-                        analysis.clear();
-                    }
-                }
-                shared.update_buffering_state();
             }
             if shared.cancelled.load(Ordering::Acquire) {
                 exit_reason = "cancelled";
@@ -2529,6 +2976,49 @@ fn wait_until_ready(
 fn build_output_stream(
     device: &cpal::Device,
     config: &StreamConfig,
+    preferred_buffer_frames: Option<u32>,
+    sample_format: SampleFormat,
+    shared: Arc<PlaybackShared>,
+    loopback_tx: mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+) -> Result<(Stream, BufferSize), String> {
+    if let Some(frames) = preferred_buffer_frames {
+        let mut preferred_config = config.clone();
+        preferred_config.buffer_size = BufferSize::Fixed(frames);
+        match build_output_stream_with_config(
+            device,
+            &preferred_config,
+            sample_format,
+            Arc::clone(&shared),
+            loopback_tx.clone(),
+            playback_generation,
+        ) {
+            Ok(stream) => return Ok((stream, BufferSize::Fixed(frames))),
+            Err(error) => {
+                log::warn!(
+                    target: "cpal-output",
+                    "fixed output buffer ({frames} frames) unsupported, falling back to default: {error}"
+                );
+            }
+        }
+    }
+
+    let mut fallback_config = config.clone();
+    fallback_config.buffer_size = BufferSize::Default;
+    let stream = build_output_stream_with_config(
+        device,
+        &fallback_config,
+        sample_format,
+        shared,
+        loopback_tx,
+        playback_generation,
+    )?;
+    Ok((stream, BufferSize::Default))
+}
+
+fn build_output_stream_with_config(
+    device: &cpal::Device,
+    config: &StreamConfig,
     sample_format: SampleFormat,
     shared: Arc<PlaybackShared>,
     loopback_tx: mpsc::Sender<AudioCmd>,
@@ -2560,49 +3050,190 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let callback_shared = Arc::clone(&shared);
-    let channels = shared.channels;
-    let mut frame = vec![0.0f32; channels];
+    let channels = shared.channels.max(1);
+    let sample_rate = shared.sample_rate.max(1);
+    let gain_ramp_frames = duration_to_frames(Duration::from_millis(GAIN_RAMP_MS), sample_rate).max(1);
+    let max_gain_step = 1.0f32 / gain_ramp_frames as f32;
+    let declick_total = duration_to_frames(Duration::from_millis(DECLICK_FADE_MS), sample_rate).max(1);
+
+    let mut scratch = vec![0.0f32; CALLBACK_SCRATCH_FRAMES * channels];
+    let mut last_frame = vec![0.0f32; channels];
+    let mut smoothed_gain = 0.0f32;
+    let mut declick_remaining = 0usize;
+    let mut was_producing = false;
+    let mut clock_frac_us = 0.0f64;
+    let mut last_callback_at: Option<Instant> = None;
+    let mut overrun_threshold_us = 30_000u64;
+    #[cfg(target_os = "windows")]
+    let mut priority_guard: Option<win_audio_priority::AudioThreadPriorityGuard> = None;
+
     device
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
+                #[cfg(target_os = "windows")]
+                if priority_guard.is_none() {
+                    let (guard, mode) = win_audio_priority::AudioThreadPriorityGuard::boost();
+                    callback_shared
+                        .diagnostics
+                        .priority_mode
+                        .store(mode, Ordering::Relaxed);
+                    priority_guard = Some(guard);
+                }
+
+                let output_frames = output.len() / channels;
+                let now = Instant::now();
+                let prev_callbacks = callback_shared
+                    .diagnostics
+                    .callback_count
+                    .fetch_add(1, Ordering::Relaxed);
+                if prev_callbacks == 0 {
+                    callback_shared
+                        .diagnostics
+                        .actual_buffer_frames
+                        .store(output_frames.min(u32::MAX as usize) as u32, Ordering::Relaxed);
+                    let buffer_us = (output_frames as u64)
+                        .saturating_mul(1_000_000)
+                        / u64::from(sample_rate);
+                    // 回调间隔超过设备缓冲 75%（且至少 25ms）视为潜在调度抖动
+                    overrun_threshold_us = (buffer_us.saturating_mul(3) / 4).max(25_000);
+                } else if let Some(previous) = last_callback_at {
+                    let gap_us = now.duration_since(previous).as_micros().min(u128::from(u64::MAX)) as u64;
+                    callback_shared
+                        .diagnostics
+                        .max_callback_gap_us
+                        .fetch_max(gap_us, Ordering::Relaxed);
+                    if gap_us > overrun_threshold_us {
+                        callback_shared
+                            .diagnostics
+                            .callback_overruns
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                last_callback_at = Some(now);
+
                 let silence = T::from_sample(0.0);
-                if callback_shared.paused.load(Ordering::Acquire)
-                    || callback_shared.buffering.load(Ordering::Acquire)
-                {
-                    output.fill(silence);
+                let muted = callback_shared.paused.load(Ordering::Acquire)
+                    || callback_shared.buffering.load(Ordering::Acquire);
+                if muted {
+                    if was_producing {
+                        was_producing = false;
+                        declick_remaining = declick_total;
+                    }
+                    smoothed_gain = 0.0;
+                    if declick_remaining > 0 {
+                        let mut frame_pos = 0usize;
+                        while frame_pos < output_frames && declick_remaining > 0 {
+                            declick_remaining -= 1;
+                            let factor = declick_remaining as f32 / declick_total as f32;
+                            let base = frame_pos * channels;
+                            for ch in 0..channels {
+                                output[base + ch] =
+                                    T::from_sample((last_frame[ch] * factor).clamp(-1.0, 1.0));
+                            }
+                            frame_pos += 1;
+                        }
+                        if frame_pos < output_frames {
+                            output[frame_pos * channels..].fill(silence);
+                        }
+                        if declick_remaining == 0 {
+                            last_frame.fill(0.0);
+                        }
+                    } else {
+                        output.fill(silence);
+                    }
                     return;
                 }
 
+                let target_gain =
+                    callback_shared.volume.load() * callback_shared.fade_gain.load();
                 let mut rendered_frames = 0usize;
+                let mut out_offset = 0usize;
+                let total_samples = output_frames * channels;
                 let mut underflowed = false;
-                let gain = callback_shared.volume.load() * callback_shared.fade_gain.load();
-                for output_frame in output.chunks_mut(channels) {
-                    if underflowed {
-                        output_frame.fill(silence);
-                        continue;
-                    }
-                    if !callback_shared.ring.try_pop_frame(&mut frame) {
-                        output_frame.fill(silence);
-                        callback_shared.begin_rebuffering();
-                        underflowed = true;
-                        continue;
+
+                while out_offset < total_samples {
+                    let chunk_samples = (total_samples - out_offset).min(scratch.len());
+                    let popped = callback_shared.ring.pop_samples(&mut scratch[..chunk_samples]);
+                    let popped_frames = popped / channels;
+
+                    for f in 0..popped_frames {
+                        // 逐样本平滑增益：起播/恢复微淡入，音量变化/交叉淡化无阶梯噪点
+                        let diff = target_gain - smoothed_gain;
+                        if diff.abs() <= max_gain_step {
+                            smoothed_gain = target_gain;
+                        } else {
+                            smoothed_gain += diff.signum() * max_gain_step;
+                        }
+                        let src_base = f * channels;
+                        let dst_base = out_offset + src_base;
+                        for ch in 0..channels {
+                            let val = (scratch[src_base + ch] * smoothed_gain).clamp(-1.0, 1.0);
+                            last_frame[ch] = val;
+                            output[dst_base + ch] = T::from_sample(val);
+                        }
                     }
 
-                    for (target, sample) in output_frame.iter_mut().zip(frame.iter().copied()) {
-                        *target = T::from_sample((sample * gain).clamp(-1.0, 1.0));
+                    rendered_frames += popped_frames;
+                    out_offset += popped_frames * channels;
+                    if popped_frames > 0 {
+                        was_producing = true;
+                        declick_remaining = 0;
                     }
-                    rendered_frames += 1;
+
+                    if popped_frames * channels < chunk_samples {
+                        // PCM 欠载：从末帧采样平滑微淡出归零，避免高位硬截断爆音
+                        underflowed = true;
+                        callback_shared
+                            .diagnostics
+                            .underrun_count
+                            .fetch_add(1, Ordering::Relaxed);
+                        callback_shared.begin_rebuffering();
+                        was_producing = false;
+                        smoothed_gain = 0.0;
+                        declick_remaining = declick_total;
+                        break;
+                    }
                 }
+
+                if underflowed && out_offset < total_samples {
+                    let rem_frames = (total_samples - out_offset) / channels;
+                    let mut frame_pos = 0usize;
+                    while frame_pos < rem_frames && declick_remaining > 0 {
+                        declick_remaining -= 1;
+                        let factor = declick_remaining as f32 / declick_total as f32;
+                        let dst_base = out_offset + frame_pos * channels;
+                        for ch in 0..channels {
+                            output[dst_base + ch] =
+                                T::from_sample((last_frame[ch] * factor).clamp(-1.0, 1.0));
+                        }
+                        frame_pos += 1;
+                    }
+                    let tail_start = out_offset + frame_pos * channels;
+                    if tail_start < output.len() {
+                        output[tail_start..].fill(silence);
+                    }
+                    if declick_remaining == 0 {
+                        last_frame.fill(0.0);
+                    }
+                } else if out_offset < output.len() {
+                    output[out_offset..].fill(silence);
+                }
+
                 if rendered_frames > 0 {
                     let speed = callback_shared.speed.load().clamp(0.25, 3.0);
-                    let elapsed_us = ((rendered_frames as f64 * 1_000_000.0
-                        / f64::from(callback_shared.sample_rate))
-                        * f64::from(speed)) as u64;
-                    callback_shared
-                        .clock
-                        .position_us
-                        .fetch_add(elapsed_us, Ordering::AcqRel);
+                    let exact_us = (rendered_frames as f64 * 1_000_000.0
+                        / f64::from(sample_rate))
+                        * f64::from(speed)
+                        + clock_frac_us;
+                    let whole_us = exact_us as u64;
+                    clock_frac_us = exact_us - whole_us as f64;
+                    if whole_us > 0 {
+                        callback_shared
+                            .clock
+                            .position_us
+                            .fetch_add(whole_us, Ordering::AcqRel);
+                    }
                 }
             },
             move |error| {
@@ -3096,5 +3727,123 @@ mod tests {
     fn known_duration_clamps_seek() {
         assert_eq!(clamp_position(20_000, 10_000), 10_000);
         assert_eq!(clamp_position(20_000, 0), 20_000);
+    }
+
+    struct VecPcmSource {
+        samples: Vec<f32>,
+        index: usize,
+        channels: u16,
+        sample_rate: u32,
+    }
+
+    impl Iterator for VecPcmSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            let value = self.samples.get(self.index).copied()?;
+            self.index += 1;
+            Some(value)
+        }
+    }
+
+    impl crate::audio::pcm::PcmSource for VecPcmSource {
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn sample_rate(&self) -> u32 {
+            self.sample_rate
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+        fn try_seek(&mut self, _pos: Duration) -> Result<(), crate::audio::pcm::PcmSeekError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn resampler_is_bit_exact_when_rate_and_speed_match() {
+        let input: Vec<f32> = (0..64).map(|i| (i as f32) * 0.01 - 0.3).collect();
+        let source = Box::new(VecPcmSource {
+            samples: input.clone(),
+            index: 0,
+            channels: 2,
+            sample_rate: 48_000,
+        });
+        let mut resampler = super::FrameResampler::new(source);
+        let mut out = Vec::new();
+        let mut frame = [0.0f32; 2];
+        while resampler.next_frame(48_000, 1.0, &mut frame) {
+            out.extend_from_slice(&frame);
+        }
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn sinc_resampler_preserves_44100_to_48000_sine_wave_with_high_fidelity() {
+        // 生成 44.1kHz 1kHz 立体声正弦波（0.1 秒），重采样到 48kHz 验证高信噪比
+        let src_rate = 44_100u32;
+        let dst_rate = 48_000u32;
+        let freq = 1_000.0f64;
+        let src_frames = 4_410usize;
+        let mut samples = Vec::with_capacity(src_frames * 2);
+        for n in 0..src_frames {
+            let v = (2.0 * std::f64::consts::PI * freq * n as f64 / f64::from(src_rate)).sin() as f32;
+            samples.push(v);
+            samples.push(-v);
+        }
+        let source = Box::new(VecPcmSource {
+            samples,
+            index: 0,
+            channels: 2,
+            sample_rate: src_rate,
+        });
+        let mut resampler = super::FrameResampler::new(source);
+        let mut out_l = Vec::new();
+        let mut frame = [0.0f32; 2];
+        while resampler.next_frame(dst_rate, 1.0, &mut frame) {
+            out_l.push(frame[0]);
+            assert!((frame[0] + frame[1]).abs() < 1e-5, "stereo symmetry broken");
+        }
+
+        // 输出帧数应接近 4800 帧
+        assert!(
+            out_l.len().abs_diff(4_800) <= 4,
+            "unexpected output frame count: {}",
+            out_l.len()
+        );
+
+        // 跳过首尾滤波器瞬态（各 64 帧），计算与理想 48kHz 1kHz 正弦波的 SNR
+        let mut sig_pow = 0.0f64;
+        let mut err_pow = 0.0f64;
+        for (i, &actual) in out_l.iter().enumerate().take(out_l.len() - 64).skip(64) {
+            let expected =
+                (2.0 * std::f64::consts::PI * freq * i as f64 / f64::from(dst_rate)).sin();
+            sig_pow += expected * expected;
+            let diff = f64::from(actual) - expected;
+            err_pow += diff * diff;
+        }
+        let snr_db = 10.0 * (sig_pow / err_pow.max(1e-20)).log10();
+        assert!(
+            snr_db > 72.0,
+            "expected high-fidelity sinc resampling SNR > 72 dB, got {snr_db:.2} dB"
+        );
+    }
+
+    #[test]
+    fn sinc_resampler_handles_short_inputs_without_hanging() {
+        let source = Box::new(VecPcmSource {
+            samples: vec![0.5, -0.5, 0.25, -0.25, 0.1, -0.1],
+            index: 0,
+            channels: 2,
+            sample_rate: 44_100,
+        });
+        let mut resampler = super::FrameResampler::new(source);
+        let mut frames = 0usize;
+        let mut frame = [0.0f32; 2];
+        while resampler.next_frame(48_000, 1.0, &mut frame) {
+            frames += 1;
+            assert!(frames < 32, "short stream must terminate promptly");
+        }
+        assert!(frames >= 3, "short stream produced too few frames: {frames}");
     }
 }

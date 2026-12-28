@@ -5,3 +5,4 @@ pub mod github_api;
 pub mod webdav_api;
 pub mod merge;
 pub mod manager;
+pub mod mov;

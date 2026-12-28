@@ -19,7 +19,7 @@ use crate::sync::models::{
 };
 
 /// 一次收听增量上报，由前端 PlaybackStatsTracker 产出
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSession {
     pub identity_key: String,
@@ -640,10 +640,7 @@ fn copy_bucket_display_fields(stat: &mut SyncTrackStat, bucket: &SyncPlaybackSta
 }
 
 pub fn stats_path() -> PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push("playback-stats.json");
-    path
+    crate::fsutil::user_data_dir().join("playback-stats.json")
 }
 
 pub fn load() -> StatsStore {

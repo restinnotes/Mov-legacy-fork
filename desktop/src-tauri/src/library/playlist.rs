@@ -222,7 +222,7 @@ mod tests {
     /// 损坏的 playlists.json 必须报错并隔离现场，绝不返回空库（E1 回归）
     #[test]
     fn corrupt_store_is_quarantined_and_never_silently_emptied() {
-        let dir = std::env::temp_dir().join(format!("neri-playlist-e1-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-playlist-e1-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("playlists.json");
         std::fs::write(&path, b"{ this is not json").unwrap();
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn save_advances_io_epoch() {
         let before = io_epoch();
-        let dir = std::env::temp_dir().join(format!("neri-playlist-epoch-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mov-playlist-epoch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("playlists.json");
         PlaylistStore::default().save(&path).unwrap();

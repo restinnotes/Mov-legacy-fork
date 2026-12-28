@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import { extractTrackBvid } from '@/modules/playback/biliParts'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 defineOptions({ name: 'HomeView' })
@@ -8,8 +10,8 @@ import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useLibraryStore } from '@/stores/library'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
+import { useHandoffStore } from '@/stores/handoff'
 import { useHistoryStore } from '@/stores/history'
-import { useToastStore } from '@/stores/toast'
 import { useMovWorkspaceStore, type BiliMusicUpdateItem, type RecentBrowsedItem } from '@/stores/movWorkspace'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import {
@@ -18,18 +20,10 @@ import {
   recentRecordingText,
   type ClassicalRecentPlayback,
 } from '@/modules/classical/presentation'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
-import {
-  fetchBiliVideoPages,
-  buildBiliPartTracks,
-  extractTrackBvid,
-  type BiliVideoPageItem,
-} from '@/modules/playback/biliParts'
+import MovRecordingActions from '@/components/mov/MovRecordingActions.vue'
 import { formatTrackDuration } from '@/utils/timeFormat'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { resolveTrackSource } from '@/utils/trackSource'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import BiliPartsDialog from '@/components/BiliPartsDialog.vue'
 import MovIcon from '@/components/mov/MovIcon.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
 
@@ -39,14 +33,12 @@ const library = useLibraryStore()
 const auth = useAuthStore()
 const recommend = useRecommendStore()
 const history = useHistoryStore()
-const toast = useToastStore()
+const handoff = useHandoffStore()
+onActivated(() => { void handoff.refresh() })
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
 
-// B 站多 P 弹窗
-const showPartsDialog = ref(false)
-const dialogVideo = ref<any | null>(null)
-const dialogSelectAll = ref(false)
+const recordingActions = ref<InstanceType<typeof MovRecordingActions> | null>(null)
 
 // 首页「新更新」UP 主筛选弹层
 const showAuthorPicker = ref(false)
@@ -152,24 +144,6 @@ function feedDisplay(item: BiliMusicUpdateItem) {
   }
 }
 
-function queueNext(track: TrackInfo) {
-  player.addToQueueNext(track)
-  toast.show('已加入下一首播放')
-}
-
-function playRecentTrack(track: TrackInfo) {
-  player.playPreservingQueue(track)
-}
-
-function openExternalSource(track: TrackInfo) {
-  if (hasOriginal(track)) {
-    void openOriginal(track)
-    return
-  }
-  const yt = resolveYouTubeWatchUrl(track)
-  if (yt) void openUrl(yt).catch(() => {})
-}
-
 // 首页「我的歌单」前 6 个
 const myPlaylists = computed(() => ws.railPlaylists.slice(0, 6))
 
@@ -202,90 +176,6 @@ function feedItemToTrack(item: BiliMusicUpdateItem): TrackInfo {
     source: 'bilibili',
     syncPayload: { bvid: item.bvid, avid: item.aid },
   }
-}
-
-async function playFeedItem(item: BiliMusicUpdateItem) {
-  const pages = await fetchBiliVideoPages(item.bvid)
-  if (pages.length > 1) {
-    dialogVideo.value = {
-      id: `bilibili:${item.bvid}`,
-      title: item.title,
-      artist: item.author,
-      duration_ms: item.durationMs,
-      cover_url: item.cover,
-      source: 'bilibili',
-    }
-    dialogSelectAll.value = false
-    showPartsDialog.value = true
-    return
-  }
-  const track = feedItemToTrack(item)
-  if (pages.length === 1) {
-    track.album = `Bilibili|${pages[0].cid}|${item.bvid}|${item.title}`
-    track.syncPayload = { bvid: item.bvid, avid: item.aid, page: 1, subAudioId: String(pages[0].cid) }
-  }
-  player.playPreservingQueue(track)
-}
-
-function playFeedItemDirect(item: BiliMusicUpdateItem) {
-  player.playPreservingQueue(feedItemToTrack(item))
-}
-
-function handleDialogPlayPart(page: BiliVideoPageItem) {
-  if (!dialogVideo.value) return
-  const r = dialogVideo.value
-  const bvid = r.id.replace(/^bilibili:/, '')
-  player.playPreservingQueue({
-    id: `bilibili:${bvid}`,
-    title: page.part.trim() || r.title,
-    artist: r.artist,
-    album: `Bilibili|${page.cid}|${bvid}|${r.title}`,
-    durationMs: (page.duration || 0) * 1000,
-    coverUrl: r.cover_url || '',
-    audioUrl: '',
-    source: 'bilibili',
-    syncPayload: { bvid, page: page.page, subAudioId: String(page.cid) },
-  })
-}
-
-function handleDialogPlayAll(allPages: BiliVideoPageItem[]) {
-  if (!dialogVideo.value) return
-  const r = dialogVideo.value
-  const bvid = r.id.replace(/^bilibili:/, '')
-  const baseTrack: TrackInfo = {
-    id: `bilibili:${bvid}`,
-    title: r.title,
-    artist: r.artist,
-    album: `Bilibili|0|${bvid}|${r.title}`,
-    durationMs: r.duration_ms,
-    coverUrl: r.cover_url || '',
-    audioUrl: '',
-    source: 'bilibili',
-    syncPayload: { bvid },
-  }
-  const parts = buildBiliPartTracks(bvid, baseTrack, allPages)
-  if (parts.length > 0) {
-    void player.playAll(parts, parts[0].id, undefined, allPages[0]?.cid ?? null)
-  }
-}
-
-function handleDialogAddToPlaylist(chosenPages: BiliVideoPageItem[]) {
-  if (!dialogVideo.value) return
-  const r = dialogVideo.value
-  const bvid = r.id.replace(/^bilibili:/, '')
-  const baseTrack: TrackInfo = {
-    id: `bilibili:${bvid}`,
-    title: r.title,
-    artist: r.artist,
-    album: `Bilibili|0|${bvid}|${r.title}`,
-    durationMs: r.duration_ms,
-    coverUrl: r.cover_url || '',
-    audioUrl: '',
-    source: 'bilibili',
-    syncPayload: { bvid },
-  }
-  const parts = buildBiliPartTracks(bvid, baseTrack, chosenPages)
-  if (parts.length > 0) ws.openSaveDialog(parts)
 }
 
 function openBrowsed(item: RecentBrowsedItem) {
@@ -369,6 +259,9 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
             >
               <MovIcon name="refresh" :size="15" />
             </button>
+            <button class="more-link radar-link" @click="router.push({ name: 'bili-radar' })">
+              古典雷达
+            </button>
             <button class="more-link" @click="router.push({ name: 'music-feed' })">
               <span>全部</span>
               <MovIcon name="right" :size="15" />
@@ -395,8 +288,11 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
             v-for="item in homeFeedItems"
             :key="item.bvid"
             class="feed-item"
-            @click="playFeedItem(item)"
-            @contextmenu.prevent="ws.openOriginalTitleDialog(feedItemToTrack(item), { submissionTitle: item.title, uploader: item.author })"
+            tabindex="0"
+            @pointerdown.left="recordingActions?.prepare(item.bvid)"
+            @dblclick="recordingActions?.activate(feedItemToTrack(item))"
+            @keydown.enter.self.prevent="recordingActions?.activate(feedItemToTrack(item))"
+            @contextmenu.prevent="recordingActions?.openMenu($event, feedItemToTrack(item))"
           >
             <div class="feed-thumb">
               <BilibiliCoverImage v-if="item.cover" :src="toBiliThumb(item.cover)" loading="lazy">
@@ -413,32 +309,8 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
                 <template v-if="item.pubdate"> · {{ formatPubDate(item.pubdate) }}</template>
               </div>
             </div>
-            <div class="row-ops">
-              <button
-                class="op-icon"
-                title="查看原标题"
-                @click.stop="ws.openOriginalTitleDialog(feedItemToTrack(item), { submissionTitle: item.title, uploader: item.author })"
-              >
-                <MovIcon name="info" :size="15" />
-              </button>
-              <button
-                class="mov-clip-link mini"
-                title="打开 B 站原视频"
-                @click.stop="openOriginal(feedItemToTrack(item))"
-              >
-                <MovIcon name="out" :size="15" />
-              </button>
-              <button
-                class="op-icon"
-                title="下一首播放"
-                @click.stop="queueNext(feedItemToTrack(item))"
-              >
-                <MovIcon name="queue" :size="15" />
-              </button>
-              <button class="play-dot" title="直接播放（保留当前队列）" @click.stop="playFeedItemDirect(item)">
-                <MovIcon name="play" :size="13" />
-              </button>
-            </div>
+            <MovRowMenu :busy="!!recordingActions?.pending && recordingActions.pending === item.bvid"
+              @open="recordingActions?.openMenu($event, feedItemToTrack(item))" />
           </div>
         </div>
       </section>
@@ -503,7 +375,16 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
           </div>
         </div>
 
-        <div v-if="recentPlayItems.length === 0" class="panel-empty">
+        <button v-if="handoff.remote && handoff.estimate" class="handoff" @click="handoff.takeOver()">
+          <MovIcon name="play" :size="20" />
+          <span class="recent-info">
+            <span class="recent-title mov-trunc">{{ handoff.remote.track.title }}</span>
+            <span class="recent-meta mov-trunc">
+              {{ handoff.remote.device === 'android' ? '手机' : '其他电脑' }}{{ handoff.estimate.live ? '正在播放 · 约' : '上次播放 · ' }}{{ formatTrackDuration(handoff.estimate.positionMs) }} · 在此继续
+            </span>
+          </span>
+        </button>
+        <div v-if="recentPlayItems.length === 0 && !handoff.remote" class="panel-empty">
           <p>暂无播放记录。去探索页搜索曲目，或从媒体库中点播一首开始聆听。</p>
           <button class="subtle-btn" @click="router.push({ name: 'explore' })">前往探索</button>
         </div>
@@ -514,8 +395,11 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
             :key="`${item.recording.key}:${idx}`"
             class="recent-row"
             :class="{ playing: player.currentTrack?.id === item.track.id }"
-            @click="playRecentTrack(item.track)"
-            @contextmenu.prevent="ws.openOriginalTitleDialog(item.track, { submissionTitle: item.recording.title })"
+            tabindex="0"
+            @pointerdown.left="recordingActions?.prepare(extractTrackBvid(item.track))"
+            @dblclick="recordingActions?.activate(item.track)"
+            @keydown.enter.self.prevent="recordingActions?.activate(item.track)"
+            @contextmenu.prevent="recordingActions?.openMenu($event, item.track)"
           >
             <div class="recent-cover">
               <BilibiliCoverImage v-if="item.track.coverUrl" :src="toBiliThumb(item.track.coverUrl, '@120w_120h_1c.webp')" loading="lazy">
@@ -532,37 +416,8 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
                 <template v-else-if="item.track.durationMs > 0"> · {{ formatTrackDuration(item.track.durationMs) }}</template>
               </div>
             </div>
-            <div class="row-ops">
-              <button
-                class="op-icon"
-                title="查看原标题"
-                @click.stop="ws.openOriginalTitleDialog(item.track, { submissionTitle: item.recording.title })"
-              >
-                <MovIcon name="info" :size="15" />
-              </button>
-              <button
-                v-if="hasOriginal(item.track) || resolveYouTubeWatchUrl(item.track)"
-                class="mov-clip-link mini"
-                :title="hasOriginal(item.track) ? '打开 B 站原视频' : '打开 YouTube 原视频'"
-                @click.stop="openExternalSource(item.track)"
-              >
-                <MovIcon name="out" :size="15" />
-              </button>
-              <button
-                class="op-icon"
-                title="下一首播放"
-                @click.stop="queueNext(item.track)"
-              >
-                <MovIcon name="queue" :size="15" />
-              </button>
-              <button
-                class="op-icon"
-                title="收藏到歌单"
-                @click.stop="ws.openSaveDialog(item.track)"
-              >
-                <MovIcon name="addlist" :size="15" />
-              </button>
-            </div>
+            <MovRowMenu :busy="!!recordingActions?.pending && recordingActions.pending === extractTrackBvid(item.track)"
+              @open="recordingActions?.openMenu($event, item.track)" />
           </div>
         </div>
       </section>
@@ -580,7 +435,7 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
         </div>
 
         <div v-if="myPlaylists.length === 0" class="panel-empty">
-          <p>还没有本地歌单。可以在媒体库中新建歌单，或通过 WebDAV 同步手机端歌单。</p>
+          <p>还没有Mov. 歌单。可以在媒体库中新建歌单，或通过 WebDAV 同步手机端歌单。</p>
           <button class="subtle-btn" @click="router.push({ name: 'library' })">打开媒体库</button>
         </div>
 
@@ -638,14 +493,7 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
       </div>
     </Teleport>
 
-    <BiliPartsDialog
-      v-model:open="showPartsDialog"
-      :video="dialogVideo"
-      :initial-select-all="dialogSelectAll"
-      @play-part="handleDialogPlayPart"
-      @play-all="handleDialogPlayAll"
-      @add-to-playlist="handleDialogAddToPlaylist"
-    />
+    <MovRecordingActions ref="recordingActions" />
   </div>
 </template>
 
@@ -687,12 +535,21 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
 
 .panel-title-group {
   display: flex;
+  white-space: nowrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
+.more-link.radar-link {
+  color: var(--mov-gold);
+  background: var(--mov-tint);
+  padding-inline: 9px;
+}
+
 .focus-chip {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.5px;
   padding: 2px 8px;
   border-radius: 999px;
@@ -796,8 +653,11 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
 }
 
 .feed-item {
+  user-select: none;
+  &:focus { outline: none; background: var(--mov-tint); }
+  &:focus-visible { outline: 1px solid var(--mov-gold); outline-offset: -1px; }
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) auto;
+  grid-template-columns: 72px minmax(0, 1fr) 28px;
   align-items: center;
   gap: 12px;
   padding: 8px 8px;
@@ -844,24 +704,6 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
   font-size: 12px;
   color: var(--mov-sub);
   margin-top: 3px;
-}
-
-.play-dot {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: var(--mov-tint);
-  color: var(--mov-gold);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--mov-gold);
-    color: var(--mov-gold-ink);
-  }
 }
 
 /* 右上 & 右下：3 列方形封面网格 */
@@ -928,6 +770,22 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
 }
 
 /* 左下：最近播放紧凑行 */
+.handoff {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 8px;
+  text-align: left;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border-radius: 12px;
+  cursor: pointer;
+  &:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+  .recent-info > span { display: block; }
+}
+
 .recent-list {
   display: flex;
   flex-direction: column;
@@ -935,8 +793,11 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
 }
 
 .recent-row {
+  user-select: none;
+  &:focus { outline: none; background: var(--mov-tint); }
+  &:focus-visible { outline: 1px solid var(--mov-gold); outline-offset: -1px; }
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: 44px minmax(0, 1fr) 28px;
   align-items: center;
   gap: 12px;
   padding: 7px 8px;
@@ -951,12 +812,6 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
   &.playing .recent-title {
     color: var(--mov-gold);
   }
-}
-
-.row-ops {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .recent-cover {

@@ -3,10 +3,10 @@
 // 1. 点播一个 B 站视频时，当前选中的分 P（或 P1）立即起播。
 // 2. 后台异步拉取分 P 列表（带 30 分钟 LRU 缓存，避免重复请求）。
 // 3. 若该视频包含多 P（pages.length > 1），自动把其余分 P 作为独立 TrackInfo
-//    按顺序插入当前播放项之后，不丢失多 P，切歌后晚到结果直接丢弃。
+//    按顺序补齐缺失的分 P，不丢失多 P，切歌后晚到结果直接丢弃。
 // 4. 队列中同一视频的连续多分 P 在 UI 上聚合成折叠组。
 
-import { extractBiliSourceIdentity } from '../sourceInspector/identity.ts'
+import { extractBiliSourceIdentity, extractTrackBvid, extractTrackCid } from '../sourceInspector/identity.ts'
 import { invoke } from '@tauri-apps/api/core'
 import { canonicalBilibiliBvid } from '../markers/domain.ts'
 import type { TrackInfo } from '@/stores/player'
@@ -51,6 +51,9 @@ export function getCachedBiliVideoPageCount(bvid: string): number | null {
   return null
 }
 
+// Reuse a pending lookup across pointer-down, double-click, the picker and the queue.
+const inFlight = new Map<string, Promise<BiliVideoPagesResult>>()
+
 export async function fetchBiliVideoPagesDetailed(bvid: string): Promise<BiliVideoPagesResult> {
   const canonical = canonicalBilibiliBvid(bvid)
   if (!canonical) return { status: 'empty', pages: [] }
@@ -63,6 +66,14 @@ export async function fetchBiliVideoPagesDetailed(bvid: string): Promise<BiliVid
     }
   }
 
+  const pending = inFlight.get(canonical)
+  if (pending) return pending
+  const request = loadPages(canonical).finally(() => inFlight.delete(canonical))
+  inFlight.set(canonical, request)
+  return request
+}
+
+async function loadPages(canonical: string): Promise<BiliVideoPagesResult> {
   try {
     const pages = await invoke<BiliVideoPageItem[]>('get_bili_video_pages', { bvid: canonical })
     if (pages && pages.length > 0) {
@@ -99,42 +110,7 @@ function extractAlbumStrings(track: TrackInfo | null | undefined): string[] {
   return out
 }
 
-export function extractTrackBvid(track: TrackInfo | null | undefined): string | null {
-  if (!track) return null
-  const candidates: Array<string | undefined> = [
-    typeof track.syncPayload?.bvid === 'string' ? track.syncPayload.bvid : undefined,
-    typeof track.syncPayload?.audioId === 'string' ? track.syncPayload.audioId : undefined,
-    typeof track.syncPayload?.audio_id === 'string' ? track.syncPayload.audio_id : undefined,
-  ]
-  for (const album of extractAlbumStrings(track)) {
-    const m = album.match(/^Bilibili\|\d*\|([^|]+)/i)
-    if (m?.[1]) candidates.push(m[1])
-  }
-  const idMatch = track.id.match(/^bilibili:([^:]+)/i)
-  if (idMatch?.[1]) candidates.push(idMatch[1])
-  for (const raw of candidates) {
-    if (!raw) continue
-    const canonical = canonicalBilibiliBvid(raw)
-    if (canonical) return canonical
-  }
-  return null
-}
-
-export function extractTrackCid(track: TrackInfo | null | undefined): number | null {
-  if (!track) return null
-  const sp = track.syncPayload
-  const direct = sp?.subAudioId ?? sp?.sub_audio_id ?? sp?.cid
-  const directCid = Number(direct)
-  if (Number.isSafeInteger(directCid) && directCid > 0) return directCid
-  for (const album of extractAlbumStrings(track)) {
-    const m = album.match(/^Bilibili\|(\d+)/i)
-    if (m?.[1]) {
-      const cid = Number(m[1])
-      if (Number.isSafeInteger(cid) && cid > 0) return cid
-    }
-  }
-  return null
-}
+export { extractTrackBvid, extractTrackCid }
 
 /** 生成包含分 P 区分的稳定身份键（B站同一视频多分 P 靠 cid 隔离统计和历史） */
 export function trackPlaybackIdentityKey(track: TrackInfo | null | undefined): string {
@@ -192,6 +168,63 @@ export function buildBiliPartTracks(
       subAudioId: String(page.cid),
     },
   }))
+}
+
+/** Merge missing pages without moving manually ordered tracks or unrelated entries. */
+export function expandBiliQueue(queue: TrackInfo[], current: number, bvid: string, pages: BiliVideoPageItem[]) {
+  const selected = queue[current]
+  if (!selected || extractTrackBvid(selected) !== bvid || pages.length < 2) return
+  const parts = buildBiliPartTracks(bvid, selected, pages)
+  const order = new Map(pages.map((p, i) => [p.cid, i]))
+  const pageFor = (t: TrackInfo) => {
+    const cid = extractTrackCid(t)
+    if (cid) return order.get(cid)
+    const page = Number(t.syncPayload?.page ?? t.syncPayload?.partNumber ?? 1)
+    const idx = pages.findIndex(p => p.page === page)
+    return idx < 0 ? undefined : idx
+  }
+  const active = pageFor(selected)
+  if (active === undefined) return
+  const existing = new Map<number, number>()
+  const skip = new Set<number>()
+  queue.forEach((t, i) => {
+    if (extractTrackBvid(t) !== bvid) return
+    const page = pageFor(t)
+    if (page === undefined) return
+    const other = existing.get(page)
+    if (other === undefined) existing.set(page, i)
+    else if (!extractTrackCid(t) || !extractTrackCid(queue[other])) {
+      // A whole submission and its first page can represent the same item.
+      const keep = i === current || (other !== current && extractTrackCid(t))
+      skip.add(keep ? other : i)
+      if (keep) existing.set(page, i)
+    }
+  })
+
+  const before = new Map<number, TrackInfo[]>()
+  let next = -1
+  for (let page = parts.length - 1; page >= 0; page--) {
+    const index = existing.get(page)
+    if (index !== undefined) next = index
+    else {
+      if (next < 0) next = Math.max(...existing.values()) + 1
+      if (!before.has(next)) before.set(next, [])
+      before.get(next)!.push(parts[page])
+    }
+  }
+  const tracks: TrackInfo[] = []
+  const added: number[] = []
+  const remap = new Map<number, number>()
+  for (let i = 0; i <= queue.length; i++) {
+    for (const part of (before.get(i) ?? []).reverse()) {
+      added.push(tracks.length)
+      tracks.push(part)
+    }
+    if (i === queue.length || skip.has(i)) continue
+    remap.set(i, tracks.length)
+    tracks.push(queue[i])
+  }
+  return { tracks, added, remap, current: remap.get(current)!, part: parts[active] }
 }
 
 export interface BiliQueueRowSong {

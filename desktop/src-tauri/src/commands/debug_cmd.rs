@@ -25,7 +25,7 @@ pub fn export_debug_report(app: tauri::AppHandle) -> AppResult<String> {
     let logs = logging::recent_logs(1_500, None);
     let mut body = String::with_capacity(64 * 1024);
     body.push_str(&format!(
-        "NeriPlayer Desktop debug report\nversion: {}\nos: {} {}\ntime: {}\n\n",
+        "Mov. Desktop debug report\nversion: {}\nos: {} {}\ntime: {}\n\n",
         package.version,
         std::env::consts::OS,
         std::env::consts::ARCH,

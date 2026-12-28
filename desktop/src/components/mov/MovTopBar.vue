@@ -27,16 +27,16 @@ const ROUTE_TITLES: Record<string, string> = {
   recent: '最近播放',
   'playback-stats': '播放统计',
   'music-feed': '音乐区投稿',
+  'bili-radar': '古典雷达',
   settings: '设置',
   downloads: '下载管理',
-  'local-playlist': '本地歌单',
+  'local-playlist': 'Mov. 歌单',
   'bili-playlist': 'B 站收藏',
   'netease-playlist': '网易云歌单',
   'netease-album': '网易云专辑',
   'netease-artist': '艺术家',
   'youtube-playlist': 'YouTube 歌单',
   'favorite-playlist': '我的收藏',
-  'local-artist': '本地艺人',
   debug: '调试',
 }
 

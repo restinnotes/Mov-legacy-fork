@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
 import type { TrackInfo } from '@/stores/player'
@@ -7,6 +7,9 @@ import { useToastStore } from '@/stores/toast'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
+import { LOCAL_NAMES } from '@/modules/library/shelves'
+import { isNeteaseTrack, loadNeteaseTrackAlbum } from '@/modules/netease/navigation'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('add-to-playlist')
@@ -64,14 +67,14 @@ watch(() => props.open, async (isOpen) => {
     newName.value = ''
     void loadPlaylists()
   }
-})
+}, { immediate: true })
 
 async function loadPlaylists() {
   if (loadRequest) return loadRequest
   isLoading.value = playlists.value.length === 0
   loadRequest = invoke<PlaylistInfo[]>('list_playlists')
     .then(result => {
-      playlists.value = result
+      playlists.value = result.filter(pl => !LOCAL_NAMES.includes(pl.name))
     })
     .catch(e => {
       log.error('Load local playlists failed:', e)
@@ -85,26 +88,78 @@ async function loadPlaylists() {
   } catch { /* 错误已记录 */ }
 }
 
-function targetTracks(): TrackInfo[] {
-  if (props.tracks?.length) return props.tracks
-  return props.track ? [props.track] : []
+const originalTracks = computed(() => props.tracks?.length ? props.tracks : props.track ? [props.track] : [])
+const singleNetease = computed(() => originalTracks.value.length === 1 && isNeteaseTrack(originalTracks.value[0]))
+const albumTracks = ref<TrackInfo[]>([])
+const selectedIds = ref(new Set<string>())
+const loadingAlbum = ref(false)
+const albumMode = ref(false)
+const targets = computed(() => albumMode.value
+  ? albumTracks.value.filter(track => selectedIds.value.has(track.id))
+  : originalTracks.value)
+const disabled = computed(() => isSubmitting.value || loadingAlbum.value || !targets.value.length)
+let albumRequest = 0
+
+watch([() => props.open, originalTracks], () => {
+  albumRequest++
+  albumMode.value = false
+  loadingAlbum.value = false
+  albumTracks.value = []
+  selectedIds.value.clear()
+})
+
+async function selectAlbum() {
+  if (isSubmitting.value || loadingAlbum.value) return
+  const request = ++albumRequest
+  loadingAlbum.value = true
+  try {
+    const songs = albumTracks.value.length ? albumTracks.value : await loadNeteaseTrackAlbum(originalTracks.value[0])
+    if (request !== albumRequest) return
+    if (!songs.length) {
+      toast.error('未找到这首歌所在的专辑，可以单曲收藏')
+      return
+    }
+    albumTracks.value = songs
+    selectedIds.value = new Set(songs.map(track => track.id))
+    albumMode.value = true
+  } catch {
+    if (request === albumRequest) toast.error('专辑读取失败，可以重试或单曲收藏')
+  } finally {
+    if (request === albumRequest) loadingAlbum.value = false
+  }
 }
 
-async function addToPlaylist(playlistId: number) {
-  const targets = targetTracks()
-  if (targets.length === 0 || isSubmitting.value) return
+function selectSingle() {
+  albumRequest++
+  loadingAlbum.value = false
+  albumMode.value = false
+}
+
+async function addToPlaylist(playlistId?: number) {
+  if (disabled.value || (playlistId === undefined && !newName.value.trim())) return
+  const tracks = targets.value
   isSubmitting.value = true
   try {
-    if (targets.length === 1) {
-      await invoke('add_to_playlist', { playlistId, track: toBackendTrack(targets[0]) })
+    if (playlistId === undefined) {
+      if (LOCAL_NAMES.includes(newName.value.trim())) {
+        toast.error('这个名称用于离线文件，请换一个歌单名')
+        return
+      }
+      const pl = await invoke<PlaylistInfo>('create_playlist', { name: newName.value.trim() })
+      playlistId = pl.id
+    }
+    if (tracks.length === 1) {
+      await invoke('add_to_playlist', { playlistId, track: toBackendTrack(tracks[0]) })
     } else {
-      await invoke('add_tracks_to_playlist', { playlistId, tracks: targets.map(toBackendTrack) })
+      await invoke('add_tracks_to_playlist', { playlistId, tracks: tracks.map(toBackendTrack) })
     }
     toast.success(t('library.added_to_playlist'))
-    void ws.refreshRailPlaylists()
+    ws.refreshAfterWrite()
     emit('update:open', false)
   } catch (e) {
     log.error('Add to playlist failed:', e)
+    toast.error('收藏失败，请重试')
+    void loadPlaylists()
   } finally {
     isSubmitting.value = false
   }
@@ -114,27 +169,6 @@ function toggleCreateInput() {
   showCreateInput.value = !showCreateInput.value
   if (showCreateInput.value) {
     nextTick(() => createInputRef.value?.focus())
-  }
-}
-
-async function createAndAdd() {
-  const targets = targetTracks()
-  if (!newName.value.trim() || targets.length === 0 || isSubmitting.value) return
-  isSubmitting.value = true
-  try {
-    const pl = await invoke<PlaylistInfo>('create_playlist', { name: newName.value.trim() })
-    if (targets.length === 1) {
-      await invoke('add_to_playlist', { playlistId: pl.id, track: toBackendTrack(targets[0]) })
-    } else {
-      await invoke('add_tracks_to_playlist', { playlistId: pl.id, tracks: targets.map(toBackendTrack) })
-    }
-    toast.success(t('library.added_to_playlist'))
-    void ws.refreshRailPlaylists()
-    emit('update:open', false)
-  } catch (e) {
-    log.error('Create & add failed:', e)
-  } finally {
-    isSubmitting.value = false
   }
 }
 
@@ -151,36 +185,12 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown)
-  void loadPlaylists()
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleKeydown)
 })
 
-function inferSource(track: TrackInfo) {
-  if (track.id.startsWith('netease:')) return 'netease'
-  if (track.id.startsWith('qq:')) return 'qq'
-  if (track.id.startsWith('bilibili:')) return 'bilibili'
-  if (track.id.startsWith('youtube:')) return 'youtube'
-  return 'local'
-}
-
-function toBackendTrack(track: TrackInfo) {
-  return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album || '',
-    duration_ms: track.durationMs || 0,
-    source: inferSource(track),
-    url: track.audioUrl || '',
-    cover_url: track.coverUrl || null,
-    added_at: Math.max(0, Math.round(track.addedAt || 0)),
-    sync_payload: track.syncPayload ?? null,
-    playlist_key: track.playlistKey ?? null,
-  }
-}
 </script>
 
 <template>
@@ -202,6 +212,22 @@ function toBackendTrack(track: TrackInfo) {
             </button>
           </div>
 
+          <div v-if="singleNetease" class="atp-scope">
+            <button :aria-pressed="!albumMode && !loadingAlbum" :disabled="isSubmitting" @click="selectSingle">仅这首</button>
+            <button :aria-pressed="albumMode" :disabled="loadingAlbum || isSubmitting" @click="selectAlbum">
+              {{ loadingAlbum ? '读取专辑中…' : '整张专辑' }}
+            </button>
+            <button v-if="albumMode" :disabled="isSubmitting" @click="selectedIds.clear()">清空选择</button>
+            <span v-if="albumMode">已选 {{ targets.length }} / {{ albumTracks.length }}</span>
+          </div>
+          <div v-if="albumMode" class="atp-album">
+            <label v-for="(song, index) in albumTracks" :key="song.id" :title="song.title">
+              <input v-model="selectedIds" type="checkbox" :value="song.id" :disabled="isSubmitting" />
+              <span>{{ index + 1 }}. {{ song.title }}</span>
+            </label>
+          </div>
+          <p v-else-if="targets.length > 1" class="atp-scope">已选 {{ targets.length }} 首</p>
+
           <!-- 快速新建 -->
           <div class="atp-create" @click="toggleCreateInput">
             <div class="atp-create-icon">
@@ -216,13 +242,13 @@ function toBackendTrack(track: TrackInfo) {
               v-model="newName"
               :placeholder="t('library.playlist_name_placeholder')"
               :maxlength="50"
-              @enter="createAndAdd"
+              @enter="addToPlaylist()"
             />
             <button
               class="atp-create-btn"
               :title="t('common.confirm')"
-              :disabled="!newName.trim() || isSubmitting"
-              @click="createAndAdd"
+              :disabled="!newName.trim() || disabled"
+              @click="addToPlaylist()"
             >
               <span class="material-symbols-rounded">check</span>
             </button>
@@ -235,7 +261,7 @@ function toBackendTrack(track: TrackInfo) {
               :key="pl.id"
               class="atp-item"
               :style="{ '--atp-index': Math.min(index, 12) }"
-              :class="{ disabled: isSubmitting }"
+              :class="{ disabled }"
               @click="addToPlaylist(pl.id)"
             >
               <div class="atp-item-icon" :class="{ 'has-cover': coverFor(pl) }">
@@ -331,6 +357,29 @@ function toBackendTrack(track: TrackInfo) {
   transition: background 150ms;
 
   &:hover { background: var(--md-surface-container); }
+}
+
+.atp-scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+  button { padding: 6px 9px; border-radius: 16px; color: inherit; }
+  button:hover { background: var(--md-surface-container); }
+  button[aria-pressed="true"] { background: var(--md-primary-container); color: var(--md-on-primary-container); }
+  span { margin-left: auto; }
+}
+
+.atp-album {
+  max-height: 32%;
+  flex-shrink: 0;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--md-outline-variant);
+  label { display: flex; align-items: center; gap: 8px; padding: 7px; font-size: 13px; cursor: pointer; }
+  input { accent-color: var(--md-primary); }
+  span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 
 .atp-create {

@@ -548,7 +548,7 @@ mod tests {
 
     fn temp_scan_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "neri-scanner-{}-{}",
+            "mov-scanner-{}-{}",
             tag,
             std::process::id()
         ));
@@ -632,7 +632,7 @@ mod tests {
     #[test]
     fn scan_directory_rejects_missing_root_instead_of_returning_empty_success() {
         let path = std::env::temp_dir().join(format!(
-            "neri-scanner-missing-{}-{}",
+            "mov-scanner-missing-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));

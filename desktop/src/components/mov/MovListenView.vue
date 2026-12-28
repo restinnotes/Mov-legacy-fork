@@ -1,28 +1,39 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { usePlayerStore, displayAlbum } from '@/stores/player'
 import { useLikedSongsStore } from '@/stores/likedSongs'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import { useSourceInspectorStore } from '@/stores/sourceInspector'
+import { useToastStore } from '@/stores/toast'
 import { classicalPlayerTitle, classicalRecordingCredit } from '@/modules/classical/presentation'
 import { getTrackCoverUrl } from '@/utils/trackCover'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { hasOriginal, hasYouTubeOriginal, openExternalVideo } from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
+import { resolveTrackSource } from '@/utils/trackSource'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import SourceInspector from '@/components/SourceInspector.vue'
 import MovIcon from './MovIcon.vue'
+import MovPlaybackModeButton from './MovPlaybackModeButton.vue'
+import MovDownloadButton from './MovDownloadButton.vue'
 import MovSourceMark from './MovSourceMark.vue'
+import NeteaseVipBadge from './NeteaseVipBadge.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
+const router = useRouter()
 const player = usePlayerStore()
 const liked = useLikedSongsStore()
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
 const inspector = useSourceInspectorStore()
+const toast = useToastStore()
 
 const isMac = /Mac|iPhone|iPad/.test(
   (navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent,
@@ -74,8 +85,10 @@ const sleepBadgeText = computed(() => {
 })
 
 const currentSource = computed(() => resolveTrackSource(track.value))
+const isNeteaseCurrent = computed(() => isNeteaseTrack(track.value))
 const canOpenBili = computed(() => hasOriginal(track.value))
-const youtubeUrl = computed(() => resolveYouTubeWatchUrl(track.value))
+const canOpenYouTube = computed(() => hasYouTubeOriginal(track.value))
+const canOpenByline = computed(() => canOpenBili.value || canOpenYouTube.value || isNeteaseCurrent.value)
 
 // 对齐手机端 BBPlayerPlaybackContent：作品、作曲家、演奏者与录音资料分层展示，B 站 UP 前置图标，网易云等跟在署名后
 const displayFields = computed(() => (track.value ? classical.displayForTrack(track.value) : null))
@@ -126,11 +139,21 @@ function openOriginalTitle() {
 }
 
 function openSourceExternal() {
-  if (canOpenBili.value) {
-    void openOriginal(track.value)
-  } else if (youtubeUrl.value) {
-    void openUrl(youtubeUrl.value).catch(() => {})
+  if (isNeteaseCurrent.value) {
+    void openNeteaseTrackArtist(track.value, router, ws, toast)
+    return
   }
+  void openExternalVideo(track.value)
+}
+
+function openCurrentNeteaseAlbum() {
+  if (!isNeteaseCurrent.value) return
+  void openNeteaseTrackAlbum(track.value, router, ws, toast)
+}
+
+function openCurrentNeteaseArtist() {
+  if (!isNeteaseCurrent.value) return
+  void openNeteaseTrackArtist(track.value, router, ws, toast)
 }
 
 const originText = computed(() => {
@@ -171,13 +194,6 @@ function toggleMute() {
   }
 }
 
-async function toggleFullscreen() {
-  try {
-    const fs = await appWindow.isFullscreen()
-    await appWindow.setFullscreen(!fs)
-  } catch { /* ignore */ }
-}
-
 function minimize() { appWindow.minimize().catch(() => {}) }
 function toggleMaximize() { appWindow.toggleMaximize().catch(() => {}) }
 function closeWin() { appWindow.close().catch(() => {}) }
@@ -201,13 +217,18 @@ function closeWin() { appWindow.close().catch(() => {}) }
 
       <div class="origin mov-trunc" data-tauri-drag-region>
         <span>正在播放</span>
-        {{ originText }}
+        <button
+          v-if="isNeteaseCurrent"
+          type="button"
+          class="origin-link"
+          title="查看网易云专辑"
+          data-tauri-drag-region="false"
+          @click="openCurrentNeteaseAlbum"
+        >{{ originText }}</button>
+        <template v-else>{{ originText }}</template>
       </div>
 
       <div class="top-right" data-tauri-drag-region="false">
-        <button class="icon-btn" title="切换全屏" @click="toggleFullscreen">
-          <MovIcon name="screen" :size="18" />
-        </button>
         <div v-if="!isMac" class="win-controls">
           <button class="win-btn" type="button" title="最小化" @click="minimize">
             <svg width="11" height="11" viewBox="0 0 12 12"><rect x="1.5" y="5.5" width="9" height="1" fill="currentColor" /></svg>
@@ -255,26 +276,41 @@ function closeWin() { appWindow.close().catch(() => {}) }
               <MovIcon name="heart" :filled="isLiked" :size="22" />
             </button>
           </div>
-          <p v-if="displayPerformer" class="artist" :title="displayPerformer">
+          <p
+            v-if="displayPerformer"
+            class="artist"
+            :class="{ clickable: isNeteaseCurrent }"
+            :title="isNeteaseCurrent ? `查看歌手：${displayPerformer}` : displayPerformer"
+            @click="isNeteaseCurrent && openCurrentNeteaseArtist()"
+          >
             <span class="artist-text">{{ displayPerformer }}</span>
             <MovSourceMark v-if="showSourceMarkOnPerformer" :source="currentSource" :size="14" class="credit-mark" />
+            <NeteaseVipBadge v-if="showSourceMarkOnPerformer && isNeteaseCurrent" :track="track" />
           </p>
           <p v-if="playerTitle?.details" class="np-details" :title="playerTitle.details">{{ playerTitle.details }}</p>
           <p
             v-if="displaySecondaryByline"
             class="np-byline"
-            :class="{ clickable: canOpenBili || Boolean(youtubeUrl) }"
-            :title="displaySecondaryByline"
-            @click="(canOpenBili || youtubeUrl) && openSourceExternal()"
+            :class="{ clickable: canOpenByline }"
+            :title="isNeteaseCurrent ? `查看歌手：${displaySecondaryByline}` : (canOpenYouTube ? '打开 YouTube 原视频' : (canOpenBili ? '打开 B 站原视频' : displaySecondaryByline))"
+            @click="canOpenByline && openSourceExternal()"
           >
             <MovSourceMark v-if="currentSource !== 'unknown' && sourceMarkBeforeCredit" :source="currentSource" :size="14" class="credit-mark" />
             <span class="mov-trunc">{{ displaySecondaryByline }}</span>
             <MovSourceMark v-if="currentSource !== 'unknown' && !sourceMarkBeforeCredit" :source="currentSource" :size="14" class="credit-mark" />
+            <NeteaseVipBadge v-if="isNeteaseCurrent" :track="track" />
           </p>
-          <p v-else-if="!showSourceMarkOnPerformer && currentSource !== 'unknown' && fallbackSourceLabel" class="np-byline">
+          <p
+            v-else-if="!showSourceMarkOnPerformer && currentSource !== 'unknown' && fallbackSourceLabel"
+            class="np-byline"
+            :class="{ clickable: canOpenByline }"
+            :title="canOpenYouTube ? '打开 YouTube 原视频' : (canOpenBili ? '打开 B 站原视频' : undefined)"
+            @click="canOpenByline && openSourceExternal()"
+          >
             <MovSourceMark v-if="sourceMarkBeforeCredit" :source="currentSource" :size="14" class="credit-mark" />
             <span class="mov-trunc">{{ fallbackSourceLabel }}</span>
             <MovSourceMark v-if="!sourceMarkBeforeCredit" :source="currentSource" :size="14" class="credit-mark" />
+            <NeteaseVipBadge v-if="isNeteaseCurrent" :track="track" />
           </p>
         </div>
 
@@ -309,9 +345,7 @@ function closeWin() { appWindow.close().catch(() => {}) }
           </div>
 
           <div class="controls">
-            <button class="icon-btn" :class="{ on: player.shuffleEnabled }" title="随机播放" @click="player.toggleShuffle()">
-              <MovIcon name="shuffle" :size="21" />
-            </button>
+            <MovPlaybackModeButton mode="shuffle" :size="21" />
             <button class="icon-btn" title="上一首" @click="player.previous()">
               <MovIcon name="prev" :size="22" />
             </button>
@@ -328,9 +362,7 @@ function closeWin() { appWindow.close().catch(() => {}) }
             <button class="icon-btn" title="下一首" @click="player.next()">
               <MovIcon name="next" :size="22" />
             </button>
-            <button class="icon-btn" :class="{ on: player.repeatMode !== 'off' }" title="循环模式" @click="player.toggleRepeatMode()">
-              <MovIcon name="loop" :size="21" />
-            </button>
+            <MovPlaybackModeButton mode="repeat" :size="21" />
           </div>
         </div>
 
@@ -351,6 +383,23 @@ function closeWin() { appWindow.close().catch(() => {}) }
             />
           </div>
           <div class="tool-group">
+            <MovDownloadButton :track="track" />
+            <button
+              v-if="isNeteaseCurrent"
+              class="icon-btn"
+              title="查看网易云专辑"
+              @click="openCurrentNeteaseAlbum"
+            >
+              <MovIcon name="album" :size="19" />
+            </button>
+            <button
+              v-if="isNeteaseCurrent"
+              class="icon-btn"
+              title="查看网易云歌手"
+              @click="openCurrentNeteaseArtist"
+            >
+              <MovIcon name="artist" :size="19" />
+            </button>
             <button class="icon-btn" title="收藏到歌单" :disabled="!track" @click="track && ws.openSaveDialog(track)">
               <MovIcon name="addlist" :size="19" />
             </button>
@@ -460,6 +509,22 @@ function closeWin() { appWindow.close().catch(() => {}) }
     margin-right: 10px;
     color: var(--mov-sub);
     letter-spacing: 0.8px;
+  }
+
+  .origin-link {
+    background: none;
+    border: 0;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--mov-gold);
+    }
   }
 }
 
@@ -584,6 +649,14 @@ function closeWin() { appWindow.close().catch(() => {}) }
     font-size: clamp(13.5px, 1.55vh, 16px);
     line-height: 1.38;
     color: #ecdccc;
+
+    &.clickable {
+      cursor: pointer;
+
+      &:hover {
+        color: var(--mov-gold);
+      }
+    }
   }
 
   .artist-text {
@@ -854,6 +927,10 @@ function closeWin() { appWindow.close().catch(() => {}) }
     padding-left: 0;
     border-left: 0;
   }
+}
+
+@media (min-width: 821px) and (max-width: 1040px) {
+  .np-tools .vol-range { display: none; }
 }
 
 @media (max-width: 820px) {

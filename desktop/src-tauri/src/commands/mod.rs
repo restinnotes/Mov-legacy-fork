@@ -14,3 +14,4 @@ pub mod source_cmd;
 pub mod stats_cmd;
 pub mod storage_cmd;
 pub mod sync_cmd;
+pub mod community_cmd;

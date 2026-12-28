@@ -3,6 +3,7 @@ import { computed, ref, type ComputedRef, type Ref } from 'vue'
 export function useTrackSelection<T extends { id: string }>(
   allItems: Ref<T[]>,
   visibleItems: ComputedRef<T[]> | Ref<T[]>,
+  { keepModeWhenEmpty = false } = {},
 ) {
   const selectionMode = ref(false)
   const selectedIds = ref<Set<string>>(new Set())
@@ -27,7 +28,7 @@ export function useTrackSelection<T extends { id: string }>(
     if (next.has(id)) next.delete(id)
     else next.add(id)
     selectedIds.value = next
-    if (selectionMode.value && next.size === 0) selectionMode.value = false
+    if (!keepModeWhenEmpty && selectionMode.value && next.size === 0) selectionMode.value = false
   }
 
   function toggleSelectAllVisible() {
@@ -39,7 +40,7 @@ export function useTrackSelection<T extends { id: string }>(
     }
     selectedIds.value = next
     if (next.size > 0) selectionMode.value = true
-    else selectionMode.value = false
+    else if (!keepModeWhenEmpty) selectionMode.value = false
   }
 
   function invertSelectionVisible() {
@@ -49,13 +50,13 @@ export function useTrackSelection<T extends { id: string }>(
       else next.add(item.id)
     }
     selectedIds.value = next
-    selectionMode.value = next.size > 0
+    selectionMode.value = next.size > 0 || (keepModeWhenEmpty && selectionMode.value)
   }
 
   function pruneSelection() {
     const validIds = new Set(allItems.value.map(item => item.id))
     selectedIds.value = new Set([...selectedIds.value].filter(id => validIds.has(id)))
-    if (selectionMode.value && selectedIds.value.size === 0) selectionMode.value = false
+    if ((!keepModeWhenEmpty || !validIds.size) && selectionMode.value && selectedIds.value.size === 0) selectionMode.value = false
   }
 
   return {

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -6,6 +8,10 @@ import { useDownloadStore } from '@/stores/download'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import { useToastStore } from '@/stores/toast'
+import { hasYouTubeOriginal, openYouTubeOriginal } from '@/modules/sourceInspector/openOriginal'
+import { resolveYouTubePlaylistUrl } from '@/utils/trackSource'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
@@ -29,8 +35,22 @@ import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const downloadStore = useDownloadStore()
+const toast = useToastStore()
 const { t } = useI18n()
+
+const externalPlaylistUrl = computed(() => resolveYouTubePlaylistUrl(route.params.browseId as string))
+
+async function openPlaylistOnYouTube() {
+  const url = externalPlaylistUrl.value
+  if (!url) return
+  try {
+    await openUrl(url)
+  } catch (e: any) {
+    toast.error(e?.toString() || '未能打开 YouTube 歌单')
+  }
+}
 
 const isLoading = ref(true)
 // 慢加载才显示 spinner，避免快速加载时一闪而过（UI-016）
@@ -173,7 +193,7 @@ function playSelected() {
 }
 
 function queueSelected() {
-  for (const track of selectedTracks.value) player.addToQueueEnd(track)
+  player.addTracksToQueueEnd(selectedTracks.value)
   leaveSelectionMode()
 }
 
@@ -227,7 +247,7 @@ function openBatchAddToPlaylist() {
 function downloadSelected() {
   const targets = [...selectedTracks.value]
   leaveSelectionMode()
-  for (const track of targets) void downloadStore.downloadTrack(track)
+  downloadStore.downloadTracks(targets)
 }
 
 function addToQueueNext(track: TrackInfo) {
@@ -240,57 +260,17 @@ function addToQueueEnd(track: TrackInfo) {
   player.addToQueueEnd(track)
 }
 
-function downloadTaskStatusText(status?: string) {
-  switch (status) {
-    case 'resolving': return t('download.resolving')
-    case 'downloading': return t('download.downloading')
-    case 'cancelling': return t('download.cancelling')
-    case 'cancelled': return t('download.cancelled')
-    case 'error': return t('download.download_failed')
-    case 'already_exists': return t('download.already_exists')
-    default: return t('download.downloading')
-  }
-}
-
-function trackDownloadLabel(track: TrackInfo) {
-  const task = downloadStore.downloading.get(track.id)
-  if (task) return downloadTaskStatusText(task.status)
-  if (downloadStore.isDownloaded(track.id)) return t('download.redownload')
-  return t('download.download')
-}
-
-function isTrackDownloadDisabled(track: TrackInfo) {
-  if (downloadStore.isDownloading(track.id)) return true
-  return downloadStore.isDownloaded(track.id)
-    && player.currentTrack?.id === track.id
-    && player.isPlayingFromDownload
-}
-
-async function handleTrackDownload(track: TrackInfo) {
-  closeTrackMenu()
-  if (isTrackDownloadDisabled(track)) return
-  if (downloadStore.isDownloaded(track.id)) {
-    await downloadStore.redownloadTrack(track)
-  } else {
-    await downloadStore.downloadTrack(track)
-  }
-}
-
 const trackMenuItems = computed<ContextMenuItem[]>(() => {
   const track = trackMenu.value.track
   return [
     createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
+    ...(hasYouTubeOriginal(track)
+      ? [createContextMenuItem('打开 YouTube 原视频', { id: 'original', icon: 'open_in_new' })]
+      : []),
     createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
     createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
     createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
-    createContextMenuItem(
-      track ? trackDownloadLabel(track) : t('download.download'),
-      {
-        id: 'download',
-        icon: 'download',
-        disabled: !track || isTrackDownloadDisabled(track),
-      },
-    ),
+    ...trackDownload.menuItems(track),
   ]
 })
 
@@ -303,6 +283,10 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       closeTrackMenu()
       enterSelectionMode(track)
       break
+    case 'original':
+      closeTrackMenu()
+      void openYouTubeOriginal(track)
+      break
     case 'play-next':
       addToQueueNext(track)
       break
@@ -313,7 +297,8 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       openAddToPlaylist(track)
       break
     case 'download':
-      void handleTrackDownload(track)
+      closeTrackMenu()
+      void trackDownload.activate(track)
       break
   }
 }
@@ -371,6 +356,14 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
+            <button
+              v-if="externalPlaylistUrl"
+              class="hero-icon-btn"
+              title="在 YouTube 打开歌单"
+              @click="openPlaylistOnYouTube"
+            >
+              <span class="material-symbols-rounded">open_in_new</span>
+            </button>
           </div>
         </div>
       </div>
@@ -399,7 +392,7 @@ onMounted(() => {
             class="track-item"
             :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode }"
             :data-track-key="track.id"
-            @click="playTrack(track)"
+            v-bind="trackRowBindings(() => playTrack(track), selectionMode)"
             @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
           >
             <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(track.id)">

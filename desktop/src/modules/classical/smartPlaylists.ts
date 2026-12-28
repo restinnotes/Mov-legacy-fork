@@ -411,6 +411,14 @@ export function buildSmartPlaylistTopics(
   observedByBvid?: (bvid: string) => ObservedBiliEvidence | null | undefined,
 ): SmartPlaylistTopic[] {
   if (!items.length) return []
+  return sortSmartTopics(prepareSmartSources(items, compiled, observedByBvid), sortMode)
+}
+
+export function prepareSmartSources(
+  items: ListeningTrackItem[],
+  compiled: CompiledClassicalCatalog,
+  observedByBvid?: (bvid: string) => ObservedBiliEvidence | null | undefined,
+) {
   const byKey = new Map<string, ListeningTrackItem>()
   const sources: SourceMeasure[] = []
   const evidence = new Map<string, RecordingRecognition>()
@@ -420,7 +428,7 @@ export function buildSmartPlaylistTopics(
     const bvid = extractTrackBvid(item.track)
     const observed = bvid && observedByBvid ? observedByBvid(bvid) : null
     const src = basicSourceFromTrack(item.track, observed?.description || '', observed)
-    evidence.set(item.canonicalKey, compiled.engine.recognize(src))
+    evidence.set(item.canonicalKey, compiled.engine.recognizeListening(src))
     sources.push({
       key: item.canonicalKey,
       title: item.track.title,
@@ -430,6 +438,13 @@ export function buildSmartPlaylistTopics(
     })
   }
 
+  return { byKey, sources, evidence }
+}
+
+export function sortSmartTopics(
+  { byKey, sources, evidence }: ReturnType<typeof prepareSmartSources>,
+  sortMode: SmartSortMode,
+): SmartPlaylistTopic[] {
   const byCount = sortMode === 'playCount'
   const topics: SmartPlaylistTopic[] = []
 

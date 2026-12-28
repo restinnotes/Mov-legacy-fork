@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { useRouter } from 'vue-router'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import { useSourceInspectorStore } from '@/stores/sourceInspector'
 import { useToastStore } from '@/stores/toast'
+import { displayAlbum } from '@/stores/player'
 import {
   classicalPlayerTitle,
   classicalRecordingCredit,
@@ -15,12 +16,24 @@ import {
   extractTrackCid,
   extractVideoTitle,
 } from '@/modules/playback/biliParts'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
+import {
+  externalVideoLabel,
+  hasExternalVideo,
+  openExternalVideo,
+} from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+  resolveNeteaseAccessTag,
+} from '@/modules/netease/navigation'
+import { resolveTrackSource } from '@/utils/trackSource'
 import { formatTrackDuration } from '@/utils/timeFormat'
 import MovIcon from './MovIcon.vue'
 import MovSourceMark from './MovSourceMark.vue'
+import NeteaseVipBadge from './NeteaseVipBadge.vue'
 
+const router = useRouter()
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
 const inspector = useSourceInspectorStore()
@@ -29,16 +42,23 @@ const toast = useToastStore()
 const target = computed(() => ws.originalTitleTarget)
 const track = computed(() => target.value?.track ?? null)
 const source = computed(() => resolveTrackSource(track.value))
+const isNetease = computed(() => isNeteaseTrack(track.value))
+const albumLabel = computed(() => {
+  const raw = track.value?.album || ''
+  if (!raw || source.value === 'bilibili') return ''
+  return displayAlbum(raw)
+})
 const bvid = computed(() => extractTrackBvid(track.value))
 const cid = computed(() => extractTrackCid(track.value))
-const canOpenBili = computed(() => hasOriginal(track.value))
-const youtubeUrl = computed(() => resolveYouTubeWatchUrl(track.value))
+const canOpenExternalVideo = computed(() => hasExternalVideo(track.value))
+const externalButtonLabel = computed(() => externalVideoLabel(track.value))
+const neteaseAccessTag = computed(() => resolveNeteaseAccessTag(track.value))
 
 const display = computed(() => (track.value ? classical.displayForTrack(track.value) : null))
 const playerTitle = computed(() => (display.value ? classicalPlayerTitle(display.value) : null))
 const credit = computed(() => (track.value ? classicalRecordingCredit(track.value) : null))
 
-const normalizedTitle = computed(() => playerTitle.value?.headline || '')
+const normalizedTitle = computed(() => unescapeRecordingText(playerTitle.value?.headline || '').trim())
 const normalizedSub = computed(() =>
   [playerTitle.value?.composer, playerTitle.value?.performer, playerTitle.value?.details]
     .filter((s): s is string => Boolean(s))
@@ -115,11 +135,17 @@ async function copyText(text: string, label = '原标题') {
 
 function openExternal() {
   if (!track.value) return
-  if (canOpenBili.value) {
-    void openOriginal(track.value)
-  } else if (youtubeUrl.value) {
-    void openUrl(youtubeUrl.value).catch(() => {})
-  }
+  void openExternalVideo(track.value)
+}
+
+function openNeteaseAlbum() {
+  if (!track.value || !isNetease.value) return
+  void openNeteaseTrackAlbum(track.value, router, ws, toast)
+}
+
+function openNeteaseArtist() {
+  if (!track.value || !isNetease.value) return
+  void openNeteaseTrackArtist(track.value, router, ws, toast)
 }
 </script>
 
@@ -181,12 +207,33 @@ function openExternal() {
           <!-- 曲目元信息 -->
           <dl class="orig-meta">
             <div v-if="uploaderOrArtist">
-              <dt>{{ source === 'bilibili' ? 'UP 主' : '艺术家' }}</dt>
-              <dd>{{ uploaderOrArtist }}</dd>
+              <dt>{{ source === 'bilibili' ? 'UP 主' : '歌手' }}</dt>
+              <dd>
+                <button v-if="isNetease" type="button" class="orig-meta-link" @click="openNeteaseArtist">
+                  {{ uploaderOrArtist }}
+                </button>
+                <template v-else>{{ uploaderOrArtist }}</template>
+              </dd>
+            </div>
+            <div v-if="albumLabel || isNetease">
+              <dt>专辑</dt>
+              <dd>
+                <button v-if="isNetease" type="button" class="orig-meta-link" @click="openNeteaseAlbum">
+                  {{ albumLabel || '查看所属专辑' }}
+                </button>
+                <template v-else>{{ albumLabel }}</template>
+              </dd>
             </div>
             <div v-if="sourceName">
               <dt>来源</dt>
               <dd>{{ sourceName }}</dd>
+            </div>
+            <div v-if="neteaseAccessTag">
+              <dt>播放权限</dt>
+              <dd class="orig-vip-dd">
+                <NeteaseVipBadge :track="track" />
+                <span>{{ neteaseAccessTag.description }}</span>
+              </dd>
             </div>
             <div v-if="durationText">
               <dt>时长</dt>
@@ -205,13 +252,23 @@ function openExternal() {
 
         <div class="orig-foot">
           <button
-            v-if="canOpenBili || youtubeUrl"
+            v-if="canOpenExternalVideo"
             class="orig-btn ghost"
             @click="openExternal"
           >
             <MovIcon name="out" :size="14" />
-            <span>{{ canOpenBili ? '打开 B 站原视频' : '打开 YouTube 原视频' }}</span>
+            <span>{{ externalButtonLabel }}</span>
           </button>
+          <template v-else-if="isNetease">
+            <button class="orig-btn ghost" @click="openNeteaseAlbum">
+              <MovIcon name="album" :size="14" />
+              <span>查看专辑</span>
+            </button>
+            <button class="orig-btn ghost" @click="openNeteaseArtist">
+              <MovIcon name="artist" :size="14" />
+              <span>查看歌手</span>
+            </button>
+          </template>
           <div class="orig-foot-spacer" />
           <button class="orig-btn ghost" @click="copyText(primaryCopyText, '原标题')">
             <MovIcon name="copy" :size="14" />
@@ -363,6 +420,20 @@ function openExternal() {
     user-select: text;
   }
 
+  .orig-meta-link {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--mov-gold);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
   .tnum {
     font-variant-numeric: tabular-nums;
   }
@@ -370,6 +441,13 @@ function openExternal() {
   .mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 12px;
+  }
+
+  .orig-vip-dd {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 }
 

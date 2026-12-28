@@ -1,6 +1,16 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import { useBiliPartsActivation } from '@/composables/useBiliPartsActivation'
+import { trackRowBindings } from '@/modules/playback/trackRow'
+import { downloadKey } from '@/modules/download/identity'
 import { useLikedSongsStore } from '@/stores/likedSongs'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
+import { externalVideoLabel, hasExternalVideo, openExternalVideo } from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -19,7 +29,6 @@ import M3Dialog from '@/components/ui/M3Dialog.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BiliPartsDialog from '@/components/BiliPartsDialog.vue'
 import {
-  fetchBiliVideoPages,
   extractTrackBvid,
   extractTrackCid,
   extractVideoTitle,
@@ -28,6 +37,7 @@ import {
 } from '@/modules/playback/biliParts'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import { resolveTrackSource } from '@/utils/trackSource'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
@@ -48,8 +58,10 @@ const log = createLogger('local-playlist-view')
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const downloadStore = useDownloadStore()
 const toast = useToastStore()
+const { pending, prepare, resolve: resolveParts, cancel: cancelActivation } = useBiliPartsActivation()
 const likes=useLikedSongsStore()
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
@@ -354,6 +366,7 @@ const addToPlaylistTarget = ref<TrackInfo | null>(null)
 const addToPlaylistTargets = ref<TrackInfo[]>([])
 
 function openTrackMenu(e: MouseEvent, track: TrackInfo, index: number) {
+  cancelActivation()
   if (selectionMode.value) {
     toggleSelected(trackSelectionKey(track))
     return
@@ -366,6 +379,7 @@ function openTrackMenu(e: MouseEvent, track: TrackInfo, index: number) {
 }
 
 function openTrackContextMenu(e: MouseEvent, track: TrackInfo, index: number) {
+  cancelActivation()
   if (selectionMode.value) {
     toggleSelected(trackSelectionKey(track))
     return
@@ -452,27 +466,41 @@ function addToQueueEnd(track: TrackInfo) {
   player.addToQueueEnd(track)
 }
 
-const trackMenuItems = computed<ContextMenuItem[]>(() => [
-  createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
-  createContextMenuItem('查看原标题', { id: 'original-title', icon: 'info' }),
-    ...(hasOriginal(trackMenu.value.track) ? [createContextMenuItem('打开 B 站原视频', {id:'original',icon:'open_in_new'})] : []),
-  createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
-  createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
-  createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
-  createContextMenuItem(t('library.remove_from_playlist'), {
-    id: 'remove-from-playlist',
-    icon: 'delete',
-    danger: true,
-  }),
-])
+const trackMenuItems = computed<ContextMenuItem[]>(() => {
+  const track = trackMenu.value.track
+  return [
+    createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
+    ...(isNeteaseTrack(track)
+      ? [
+          createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+          createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
+        ]
+      : []),
+    ...(hasExternalVideo(track) ? [createContextMenuItem(externalVideoLabel(track), {id:'original',icon:'open_in_new'})] : []),
+    createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
+    createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
+    ...trackDownload.menuItems(track),
+    createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
+    createContextMenuItem(t('library.remove_from_playlist'), {
+      id: 'remove-from-playlist',
+      icon: 'delete',
+      danger: true,
+    }),
+  ]
+})
 
 function handleTrackMenuClick(item: ContextMenuActionItem) {
   const track = trackMenu.value.track
   if (!track) return
-  if (item.id === 'original-title') { closeTrackMenu(); ws.openOriginalTitleDialog(track); return }
-  if (item.id === 'original') { closeTrackMenu(); void openOriginal(track); return }
+  if (item.id === 'view-album') { closeTrackMenu(); void openNeteaseTrackAlbum(track, router, ws, toast); return }
+  if (item.id === 'view-artist') { closeTrackMenu(); void openNeteaseTrackArtist(track, router, ws, toast); return }
+  if (item.id === 'original') { closeTrackMenu(); void openExternalVideo(track); return }
 
   switch (item.id) {
+    case 'download':
+      closeTrackMenu()
+      void trackDownload.activate(track)
+      break
     case 'select':
       closeTrackMenu()
       enterSelectionMode(track)
@@ -809,12 +837,12 @@ function playSelected() {
 }
 
 function addSelectedToQueueEnd() {
-  for (const track of selectedTracks.value) player.addToQueueEnd(track)
+  player.addTracksToQueueEnd(selectedTracks.value)
   toast.success(`已添加 ${selectedTracks.value.length} 首到队列`)
 }
 
 function downloadSelected() {
-  for (const track of selectedTracks.value) downloadStore.downloadTrack(track)
+  downloadStore.downloadTracks(selectedTracks.value)
 }
 
 function playAll() {
@@ -840,9 +868,11 @@ async function playTrack(track: TrackInfo) {
     toggleSelected(trackSelectionKey(track))
     return
   }
+  cancelActivation()
   const bvid = extractTrackBvid(track)
   if (bvid && !extractTrackCid(track)) {
-    const pages = await fetchBiliVideoPages(bvid)
+    const pages = await resolveParts(bvid)
+    if (!pages) return
     if (pages.length > 1) {
       dialogVideo.value = track
       showBiliPartsDialog.value = true
@@ -1023,7 +1053,7 @@ onUnmounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
-            <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
+            <button class="hero-icon-btn" :title="t('common.multi_select')" @click="cancelActivation(); enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
           </div>
@@ -1093,9 +1123,10 @@ onUnmounted(() => {
           }"
           :data-track-key="trackSelectionKey(track)"
           :style="trackDragStyle(track)"
-          @click="playTrack(track)"
+          v-bind="trackRowBindings(() => playTrack(track), selectionMode)"
           @pointerenter="prefetchTrack(track)"
           @focusin="prefetchTrack(track)"
+          @pointerdown.left="!selectionMode && prepare(extractTrackCid(track) ? null : extractTrackBvid(track))"
           @contextmenu.prevent.stop="openTrackContextMenu($event, track, index)"
         >
           <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(trackSelectionKey(track))">
@@ -1109,11 +1140,14 @@ onUnmounted(() => {
             <MovSourceMark :source="resolveTrackSource(track)" badge />
           </div>
           <div class="track-info">
-            <div class="track-title" :title="track.title">{{ localTrackDisplay(track).title }}</div>
+            <div class="track-title-row">
+              <span class="track-title" :title="track.title">{{ localTrackDisplay(track).title }}</span>
+              <NeteaseVipBadge :track="track" />
+            </div>
             <div class="track-meta">{{ localTrackDisplay(track).meta }}</div>
           </div>
           <span
-            v-if="downloadStore.isDownloaded(track.id)"
+            v-if="downloadStore.isDownloaded(downloadKey(track))"
             class="track-download-badge material-symbols-rounded filled"
             :title="t('download.downloaded')"
           >download_done</span>
@@ -1128,9 +1162,8 @@ onUnmounted(() => {
           >drag_handle</button>
           <div v-else class="track-duration">{{ formatDuration(track.durationMs) }}</div>
           <button v-if="!selectionMode" class="track-more" title="收藏曲目" :aria-pressed="likes.isTrackLiked(track)" @click.stop="likes.toggleTrack(track)"><span class="material-symbols-rounded" :class="{filled:likes.isTrackLiked(track)}">favorite</span></button>
-          <button v-if="!selectionMode" class="track-more" @click.stop="openTrackMenu($event, track, index)">
-            <span class="material-symbols-rounded">more_vert</span>
-          </button>
+          <MovRowMenu v-if="!selectionMode" :busy="!!pending && pending === extractTrackBvid(track)"
+            @open="openTrackMenu($event, track, index)" />
         </div>
         </TransitionGroup>
         </div>
@@ -1418,6 +1451,17 @@ onUnmounted(() => {
 }
 
 /* 已下载标识：在音乐库列表中标记本地已缓存的曲目 */
+.track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .track-title {
+    min-width: 0;
+  }
+}
+
 .track-download-badge {
   flex-shrink: 0;
   color: var(--md-primary);

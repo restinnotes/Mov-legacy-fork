@@ -13,6 +13,12 @@ export interface SearchResult {
   title: string
   artist: string
   album: string
+  disc?: number
+  number?: number
+  year?: string
+  album_id?: number | null
+  artists_meta?: Array<{ id: number; name: string }> | null
+  fee?: number | null
   duration_ms: number
   source: string
   cover_url: string | null
@@ -22,12 +28,37 @@ export interface SearchResult {
   translated_lyrics?: string | null
 }
 
+interface NeteaseAlbumResult {
+  id: number
+  name: string
+  artist: string
+  cover_url: string | null
+  track_count: number
+  year: number | null
+}
+
+interface NeteaseAlbumPage {
+  items: NeteaseAlbumResult[]
+  next_offset: number | null
+}
+
+interface BilibiliSearchPage {
+  items: SearchResult[]
+  next_page: number | null
+}
+
+function fetchBiliPage(query: string, page: number) {
+  return invoke<BilibiliSearchPage>('search_bilibili_page', { query, page })
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 function dedupeKey(item: SearchResult): string {
-  return `${(item.source || '').toLowerCase()}:${(item.id || '').toLowerCase()}`
+  const source = (item.source || '').toLowerCase()
+  // BV 号区分大小写。
+  return `${source}:${source === 'bilibili' ? item.id : (item.id || '').toLowerCase()}`
 }
 
 function relevanceAdjustment(item: SearchResult, plan: ExploreClassicalSearchPlan, variantIdx: number): number {
@@ -87,8 +118,75 @@ export const useSearchStore = defineStore('search', () => {
   const platform = ref('all') // all | aggregate | netease | qq | bilibili | youtube
   const expandedQueries = ref<string[]>([])
   const failed = ref<string[]>([])
+  const albums = ref<NeteaseAlbumResult[]>([])
+  const albumNext = ref<number | null>(null)
+  const albumLoadState = ref<'idle' | 'loading' | 'error'>('idle')
+  const biliNext = ref<{ query: string; page: number } | null>(null)
+  const biliLoadState = ref<'idle' | 'loading' | 'error'>('idle')
 
   let generation = 0
+
+  async function searchAlbums(q: string) {
+    clear()
+    query.value = q.trim()
+    if (!query.value) return
+    platform.value = 'netease'
+    await fetchAlbumPage(0)
+  }
+
+  async function loadMoreAlbums() {
+    if (albumNext.value === null || albumLoadState.value === 'loading') return
+    await fetchAlbumPage(albumNext.value)
+  }
+
+  async function fetchAlbumPage(offset: number) {
+    const gen = generation
+    isSearching.value = offset === 0
+    albumLoadState.value = 'loading'
+    try {
+      const page = await invoke<NeteaseAlbumPage>('search_netease_albums', { query: query.value, offset })
+      if (gen !== generation) return
+      const seen = new Set(albums.value.map(album => album.id))
+      for (const album of page.items) {
+        if (seen.has(album.id)) continue
+        seen.add(album.id)
+        albums.value.push(album)
+      }
+      albumNext.value = page.next_offset
+      albumLoadState.value = 'idle'
+    } catch (err) {
+      if (gen !== generation) return
+      log.warn('netease album search failed:', err)
+      if (offset === 0) failed.value = ['netease']
+      albumLoadState.value = 'error'
+    } finally {
+      if (gen === generation) isSearching.value = false
+    }
+  }
+
+  async function loadMoreBili() {
+    const next = biliNext.value
+    if (!next || isSearching.value || biliLoadState.value === 'loading') return
+    const gen = generation
+    biliLoadState.value = 'loading'
+    try {
+      const { items, next_page } = await fetchBiliPage(next.query, next.page)
+      if (gen !== generation) return
+      const seen = new Set(results.value.map(dedupeKey))
+      for (const item of items) {
+        const key = dedupeKey(item)
+        if (seen.has(key)) continue
+        seen.add(key)
+        results.value.push(item)
+      }
+      biliNext.value = next_page ? { query: next.query, page: next_page } : null
+      biliLoadState.value = 'idle'
+    } catch (err) {
+      if (gen !== generation) return
+      log.warn('bilibili pagination failed:', err)
+      biliLoadState.value = 'error'
+    }
+  }
 
   async function searchSinglePlatform(
     targetPlatform: string,
@@ -108,22 +206,21 @@ export const useSearchStore = defineStore('search', () => {
       const biliQueries = queries.slice(0, 3)
       const collected: SearchResult[][] = []
       try {
-        const res = await invoke<SearchResult[]>('search', { query: biliQueries[0], platform: 'bilibili' })
-        collected.push(Array.isArray(res) ? res : [])
+        const first = await fetchBiliPage(biliQueries[0], 1)
+        if (gen !== generation) return { ok: true, items: [] }
+        // 与 Android 一致，扩展词只参与首屏合并，后续只翻原检索词。
+        biliNext.value = first.next_page ? { query: biliQueries[0], page: first.next_page } : null
+        collected.push(first.items)
       } catch (err) {
         log.error('search failed:', 'bilibili', err)
         return { ok: false, items: [] }
       }
-      if (gen !== generation) return { ok: true, items: collected[0] }
-
       for (let i = 1; i < biliQueries.length; i++) {
         await delay(260)
         if (gen !== generation) break
         try {
-          const extra = await invoke<SearchResult[]>('search', { query: biliQueries[i], platform: 'bilibili' })
-          if (Array.isArray(extra) && extra.length > 0) {
-            collected.push(extra)
-          }
+          const extra = await fetchBiliPage(biliQueries[i], 1)
+          if (extra.items.length > 0) collected.push(extra.items)
         } catch (err) {
           log.warn('expanded bilibili search skipped:', biliQueries[i], err)
           break // 触发风控即停止后续扩展请求
@@ -160,17 +257,13 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   async function search(q: string, p?: string, sources?: readonly string[]) {
-    const g = ++generation
+    clear()
+    const g = generation
     const trimmed = q.trim()
-    if (!trimmed) {
-      clear()
-      return
-    }
+    if (!trimmed) return
     query.value = trimmed
     if (p) platform.value = p
     isSearching.value = true
-    failed.value = []
-
     const classical = useClassicalCatalogStore()
     await classical.ensureLoaded()
     if (g !== generation) return
@@ -223,12 +316,21 @@ export const useSearchStore = defineStore('search', () => {
 
   function clear() {
     generation++
+    albums.value = []
+    albumNext.value = null
+    albumLoadState.value = 'idle'
     results.value = []
     query.value = ''
     expandedQueries.value = []
     failed.value = []
     isSearching.value = false
+    biliNext.value = null
+    biliLoadState.value = 'idle'
   }
 
-  return { results, failed, isSearching, query, platform, expandedQueries, search, clear }
+  return {
+    results, failed, isSearching, query, platform, expandedQueries, search, clear,
+    albums, albumNext, albumLoadState, searchAlbums, loadMoreAlbums,
+    biliNext, biliLoadState, loadMoreBili,
+  }
 })

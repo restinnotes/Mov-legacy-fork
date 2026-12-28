@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import { extractTrackBvid } from '@/modules/playback/biliParts'
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -9,6 +13,7 @@ import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import MovRecordingActions from '@/components/mov/MovRecordingActions.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
@@ -33,6 +38,7 @@ import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
 const downloadStore = useDownloadStore()
 const ws = useMovWorkspaceStore()
 const classical = useClassicalCatalogStore()
@@ -242,12 +248,23 @@ function shufflePlay() {
   player.shufflePlay(tracks.value)
 }
 
+const recordingActions = ref<InstanceType<typeof MovRecordingActions> | null>(null)
+
+function playSingle(track: TrackInfo) {
+  const queue = filteredTracks.value
+  const index = queue.findIndex(row => row.id === track.id)
+  if (index < 0 || selectionMode.value) return
+  const items = queue.slice()
+  items[index] = track
+  void player.playAll(items, track.id)
+}
+
 function playTrack(track: TrackInfo) {
   if (selectionMode.value) {
     toggleSelected(track.id)
     return
   }
-  player.playAll(filteredTracks.value, track.id)
+  void recordingActions.value?.activate(track)
 }
 
 function playSelected() {
@@ -257,7 +274,7 @@ function playSelected() {
 }
 
 function queueSelected() {
-  for (const track of selectedTracks.value) player.addToQueueEnd(track)
+  player.addTracksToQueueEnd(selectedTracks.value)
   leaveSelectionMode()
 }
 
@@ -269,6 +286,7 @@ const addToPlaylistTarget = ref<TrackInfo | null>(null)
 const addToPlaylistTargets = ref<TrackInfo[]>([])
 
 function openTrackMenu(e: MouseEvent, track: TrackInfo) {
+  recordingActions.value?.cancel()
   if (selectionMode.value) {
     toggleSelected(track.id)
     return
@@ -281,6 +299,7 @@ function openTrackMenu(e: MouseEvent, track: TrackInfo) {
 }
 
 function openTrackContextMenu(e: MouseEvent, track: TrackInfo) {
+  recordingActions.value?.cancel()
   if (selectionMode.value) {
     toggleSelected(track.id)
     return
@@ -311,7 +330,7 @@ function openBatchAddToPlaylist() {
 function downloadSelected() {
   const targets = [...selectedTracks.value]
   leaveSelectionMode()
-  for (const track of targets) void downloadStore.downloadTrack(track)
+  downloadStore.downloadTracks(targets)
 }
 
 function addToQueueNext(track: TrackInfo) {
@@ -324,66 +343,21 @@ function addToQueueEnd(track: TrackInfo) {
   player.addToQueueEnd(track)
 }
 
-function downloadTaskStatusText(status?: string) {
-  switch (status) {
-    case 'resolving': return t('download.resolving')
-    case 'downloading': return t('download.downloading')
-    case 'cancelling': return t('download.cancelling')
-    case 'cancelled': return t('download.cancelled')
-    case 'error': return t('download.download_failed')
-    case 'already_exists': return t('download.already_exists')
-    default: return t('download.downloading')
-  }
-}
-
-function trackDownloadLabel(track: TrackInfo) {
-  const task = downloadStore.downloading.get(track.id)
-  if (task) return downloadTaskStatusText(task.status)
-  if (downloadStore.isDownloaded(track.id)) return t('download.redownload')
-  return t('download.download')
-}
-
-function isTrackDownloadDisabled(track: TrackInfo) {
-  if (downloadStore.isDownloading(track.id)) return true
-  return downloadStore.isDownloaded(track.id)
-    && player.currentTrack?.id === track.id
-    && player.isPlayingFromDownload
-}
-
-async function handleTrackDownload(track: TrackInfo) {
-  closeTrackMenu()
-  if (isTrackDownloadDisabled(track)) return
-  if (downloadStore.isDownloaded(track.id)) {
-    await downloadStore.redownloadTrack(track)
-  } else {
-    await downloadStore.downloadTrack(track)
-  }
-}
-
 const trackMenuItems = computed<ContextMenuItem[]>(() => {
   const track = trackMenu.value.track
   return [
     createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
-    createContextMenuItem('查看原标题', { id: 'original-title', icon: 'info' }),
     ...(hasOriginal(trackMenu.value.track) ? [createContextMenuItem('打开 B 站原视频', {id:'original',icon:'open_in_new'})] : []),
     createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
     createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
     createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
-    createContextMenuItem(
-      track ? trackDownloadLabel(track) : t('download.download'),
-      {
-        id: 'download',
-        icon: 'download',
-        disabled: !track || isTrackDownloadDisabled(track),
-      },
-    ),
+    ...trackDownload.menuItems(track),
   ]
 })
 
 function handleTrackMenuClick(item: ContextMenuActionItem) {
   const track = trackMenu.value.track
   if (!track) return
-  if (item.id === 'original-title') { closeTrackMenu(); ws.openOriginalTitleDialog(track); return }
   if (item.id === 'original') { closeTrackMenu(); void openOriginal(track); return }
 
   switch (item.id) {
@@ -401,7 +375,8 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       openAddToPlaylist(track)
       break
     case 'download':
-      void handleTrackDownload(track)
+      closeTrackMenu()
+      void trackDownload.activate(track)
       break
   }
 }
@@ -457,7 +432,7 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
-            <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
+            <button class="hero-icon-btn" :title="t('common.multi_select')" @click="recordingActions?.cancel(); enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
           </div>
@@ -488,7 +463,8 @@ onMounted(() => {
             class="track-item"
             :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode }"
             :data-track-key="track.id"
-            @click="playTrack(track)"
+            v-bind="trackRowBindings(() => playTrack(track), selectionMode)"
+            @pointerdown.left="!selectionMode && recordingActions?.prepare(extractTrackBvid(track))"
             @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
           >
             <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(track.id)">
@@ -505,9 +481,8 @@ onMounted(() => {
               <div class="track-meta">{{ trackDisplay(track).meta }}</div>
             </div>
             <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
-            <button v-if="!selectionMode" class="track-more" @click.stop="openTrackMenu($event, track)">
-              <span class="material-symbols-rounded">more_vert</span>
-            </button>
+            <MovRowMenu v-if="!selectionMode" :busy="!!recordingActions?.pending && recordingActions.pending === extractTrackBvid(track)"
+              @open="openTrackMenu($event, track)" />
           </div>
         </div>
       </div>
@@ -528,6 +503,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
+    <MovRecordingActions ref="recordingActions" :play-single="playSingle" />
     <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
   </div>
 </template>

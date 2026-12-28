@@ -106,16 +106,16 @@ impl MediaSessionController {
 
                 log::info!(target: "media-session", "MediaControls initialized");
 
-                // 命令循环
-                loop {
-                    match cmd_rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(MediaSessionCmd::UpdateMetadata {
+                // 命令循环：无消息时阻塞等待，避免空转定时唤醒
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        MediaSessionCmd::UpdateMetadata {
                             title,
                             artist,
                             album,
                             cover_url,
                             duration_ms,
-                        }) => {
+                        } => {
                             let dur = if duration_ms > 0 {
                                 Some(Duration::from_millis(duration_ms))
                             } else {
@@ -132,10 +132,10 @@ impl MediaSessionController {
                                 duration: dur,
                             });
                         }
-                        Ok(MediaSessionCmd::UpdatePlayback {
+                        MediaSessionCmd::UpdatePlayback {
                             is_playing,
                             position_ms,
-                        }) => {
+                        } => {
                             let progress =
                                 Some(MediaPosition(Duration::from_millis(position_ms)));
                             let playback = if is_playing {
@@ -145,16 +145,12 @@ impl MediaSessionController {
                             };
                             let _ = controls.set_playback(playback);
                         }
-                        Ok(MediaSessionCmd::Stop) => {
+                        MediaSessionCmd::Stop => {
                             let _ = controls.set_playback(MediaPlayback::Stopped);
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            log::warn!(target: "media-session", "channel disconnected, exiting");
-                            break;
                         }
                     }
                 }
+                log::warn!(target: "media-session", "channel disconnected, exiting");
             })
             .ok()?;
 
@@ -215,7 +211,7 @@ mod tests {
 
     #[test]
     fn bare_local_path_becomes_file_uri() {
-        let dir = std::env::temp_dir().join("neri cover.jpg");
+        let dir = std::env::temp_dir().join("mov cover.jpg");
         let raw = dir.to_string_lossy().to_string();
         let uri = normalize_cover_uri(raw).expect("absolute path converts");
         assert!(uri.starts_with("file://"), "got {uri}");

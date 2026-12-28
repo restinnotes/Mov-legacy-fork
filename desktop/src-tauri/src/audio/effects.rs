@@ -1,10 +1,20 @@
 // 音效 DSP 模块：响度增益 + 5频段参数均衡器
 // 通过 Arc<Mutex<AudioEffectsParams>> 与前端实时同步参数
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::audio::pcm::{PcmSeekError, PcmSource};
+
+/// 音效参数变更代际：解码线程只在版本号变化时才尝试拿 Mutex，
+/// 稳态播放期（哪怕 EQ/响度关闭）零次加锁，彻底消除每秒数千次 try_lock 开销。
+static EFFECTS_PARAMS_VERSION: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn effects_params_version() -> u64 {
+    EFFECTS_PARAMS_VERSION.load(Ordering::Acquire)
+}
 
 // 共享音效参数
 /// 运行时可变的音效参数，通过 Arc<Mutex<>> 共享给音频线程
@@ -52,6 +62,11 @@ impl AudioEffectsParams {
             && !self.eq_enabled
             && !self.normalize_volume
             && self.eq_band_levels_mb.iter().all(|&v| v == 0)
+    }
+
+    /// 通知音效消费端参数已变更（写入参数锁后调用）
+    pub fn notify_changed() {
+        EFFECTS_PARAMS_VERSION.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 重置所有参数
@@ -160,8 +175,8 @@ impl BiquadFilter {
 /// 5 频段均衡器中心频率
 const EQ_FREQS: [f64; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
 /// 参数更新检查间隔（样本数）
-/// 解码线程每帧都会推进；配合 ring 尾部丢弃，开关体感 <100ms
-const PARAM_CHECK_INTERVAL: usize = 32;
+/// 只做一次原子读版本号；无变更时不拿锁，有变更时即时刷新
+const PARAM_CHECK_INTERVAL: usize = 256;
 
 pub struct EqualizerSource<S> {
     inner: S,
@@ -172,6 +187,7 @@ pub struct EqualizerSource<S> {
     // 当前参数快照
     enabled: bool,
     band_gains_db: [f64; 5],
+    seen_version: u64,
     // 样本计数器，用于周期性检查参数
     sample_counter: usize,
     // 当前声道索引
@@ -187,6 +203,7 @@ where
         let sample_rate = source.sample_rate();
         let ch = channels as usize;
 
+        let seen_version = effects_params_version();
         let (enabled, band_gains_db) = {
             let p = read_params(&params);
             let gains: [f64; 5] = std::array::from_fn(|i| p.eq_band_levels_mb[i] as f64 / 100.0);
@@ -205,16 +222,22 @@ where
             sample_rate,
             enabled,
             band_gains_db,
+            seen_version,
             sample_counter: 0,
             current_channel: 0,
         }
     }
 
     fn update_params(&mut self) {
+        let version = effects_params_version();
+        if version == self.seen_version {
+            return;
+        }
         let p = match self.params.try_lock() {
             Ok(p) => p,
             Err(_) => return,
         };
+        self.seen_version = version;
 
         let was_enabled = self.enabled;
         self.enabled = p.eq_enabled;
@@ -355,6 +378,10 @@ struct IntegratedNormalizer {
     /// 目标增益与逐样本平滑后的当前增益
     target_gain: f64,
     current_gain: f64,
+    /// 按采样率缓存平滑系数，避免在逐样本热路径上每秒调用 96,000 次 f64::exp()
+    cached_samples_per_second: f64,
+    alpha_reduction: f64,
+    alpha_increase: f64,
 }
 
 impl IntegratedNormalizer {
@@ -443,12 +470,18 @@ impl IntegratedNormalizer {
         }
 
         // 非对称逐样本平滑：降快（防爆音）升慢（收敛不突兀）
-        let seconds = if self.target_gain < self.current_gain {
-            NORMALIZE_REDUCTION_SECONDS
+        if (samples_per_second - self.cached_samples_per_second).abs() > f64::EPSILON {
+            self.cached_samples_per_second = samples_per_second;
+            self.alpha_reduction =
+                1.0 - (-1.0 / (samples_per_second * NORMALIZE_REDUCTION_SECONDS)).exp();
+            self.alpha_increase =
+                1.0 - (-1.0 / (samples_per_second * NORMALIZE_INCREASE_SECONDS)).exp();
+        }
+        let alpha = if self.target_gain < self.current_gain {
+            self.alpha_reduction
         } else {
-            NORMALIZE_INCREASE_SECONDS
+            self.alpha_increase
         };
-        let alpha = 1.0 - (-1.0 / (samples_per_second * seconds)).exp();
         self.current_gain += alpha * (self.target_gain - self.current_gain);
 
         // 即时防削波：瞬时新峰还没进积分统计时，单样本先封顶到 -2 dBFS，
@@ -469,6 +502,7 @@ pub struct LoudnessSource<S> {
     // 当前增益快照
     gain: f64,
     gain_mb: i32,
+    seen_version: u64,
     sample_counter: usize,
     normalize_enabled: bool,
     normalizer: IntegratedNormalizer,
@@ -485,6 +519,7 @@ where
         let channels = source.channels();
         let sample_rate = source.sample_rate();
 
+        let seen_version = effects_params_version();
         let (gain_mb, normalize_enabled) = {
             let p = read_params(&params);
             (p.loudness_gain_mb, p.normalize_volume)
@@ -506,6 +541,7 @@ where
             sample_rate,
             gain,
             gain_mb,
+            seen_version,
             sample_counter: 0,
             normalize_enabled,
             normalizer: IntegratedNormalizer::new(),
@@ -515,7 +551,12 @@ where
     }
 
     fn update_params(&mut self) {
+        let version = effects_params_version();
+        if version == self.seen_version {
+            return;
+        }
         if let Ok(p) = self.params.try_lock() {
+            self.seen_version = version;
             if p.loudness_gain_mb != self.gain_mb {
                 self.gain_mb = p.loudness_gain_mb;
                 self.gain = mb_to_linear(self.gain_mb);

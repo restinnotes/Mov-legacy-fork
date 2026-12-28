@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
+import { externalVideoLabel, hasExternalVideo, openExternalVideo } from '@/modules/sourceInspector/openOriginal'
 import { useI18n } from 'vue-i18n'
 import ListenTogetherPanel from './ListenTogetherPanel.vue'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
@@ -312,7 +312,13 @@ defineExpose({
         >
           <span class="material-symbols-rounded">group</span>
         </button>
-        <button v-if="hasOriginal(player.currentTrack)" class="mp-tool-btn" title="打开 B 站原视频" aria-label="打开 B 站原视频" @click="openOriginal(player.currentTrack)"><span class="material-symbols-rounded">open_in_new</span></button>
+        <button
+          v-if="hasExternalVideo(player.currentTrack)"
+          class="mp-tool-btn"
+          :title="externalVideoLabel(player.currentTrack)"
+          :aria-label="externalVideoLabel(player.currentTrack)"
+          @click="openExternalVideo(player.currentTrack)"
+        ><span class="material-symbols-rounded">open_in_new</span></button>
         <button class="mp-tool-btn" title="播放队列" aria-label="播放队列" @click="openQueueTab">
           <span class="material-symbols-rounded">queue_music</span>
         </button>

@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
+import { computed, ref } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useLikedSongsStore } from '@/stores/likedSongs'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
-import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import { classicalRecordingCredit } from '@/modules/classical/presentation'
 import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
 import { getTrackCoverUrl } from '@/utils/trackCover'
@@ -11,6 +10,8 @@ import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import MovIcon from './MovIcon.vue'
+import MovPlaybackModeButton from './MovPlaybackModeButton.vue'
+import MovDownloadButton from './MovDownloadButton.vue'
 import MovSourceMark from './MovSourceMark.vue'
 
 const emit = defineEmits<{ expand: [] }>()
@@ -18,7 +19,6 @@ const emit = defineEmits<{ expand: [] }>()
 const player = usePlayerStore()
 const liked = useLikedSongsStore()
 const ws = useMovWorkspaceStore()
-const classical = useClassicalCatalogStore()
 
 const draggingSeek = ref<number | null>(null)
 const prevVolume = ref(0.68)
@@ -30,12 +30,7 @@ const currentSource = computed(() => resolveTrackSource(currentTrack.value))
 const canOpenBili = computed(() => hasOriginal(currentTrack.value))
 const youtubeUrl = computed(() => resolveYouTubeWatchUrl(currentTrack.value))
 
-const nowTextRef = ref<HTMLElement | null>(null)
-const titleMeasureRef = ref<HTMLElement | null>(null)
-const isTitleOverflowing = ref(false)
-let titleResizeObserver: ResizeObserver | null = null
-
-const rawFooterDisplay = computed(() => {
+const footerDisplay = computed(() => {
   const track = currentTrack.value
   if (!track) return null
   const credit = classicalRecordingCredit(track)
@@ -43,70 +38,6 @@ const rawFooterDisplay = computed(() => {
     title: track.title || '',
     subtitle: credit.uploader || track.artist || 'Mov.',
   }
-})
-
-// 03 折叠迷你栏：仅在实测原题溢出、非用户自定义标题且能从原题中提取可信连续曲目片段时，
-// 才单独显示该片段并隐藏第二行；宽够或不可靠时保持原题自然展示。
-const overflowWorkExcerpt = computed<string | null>(() => {
-  const track = currentTrack.value
-  if (!track) return null
-  const rawTitle = (track.title || '').trim()
-  if (!rawTitle) return null
-  const fields = classical.displayForTrack(track)
-  if (fields.level === 'ORIGINAL') return null
-  if (fields.rawTitle && fields.rawTitle.trim() !== rawTitle) return null
-  const candidate = fields.headline?.trim()
-  if (!candidate || candidate.length < 2 || candidate.length >= rawTitle.length) return null
-  const idx = rawTitle.indexOf(candidate)
-  if (idx >= 0) {
-    return rawTitle.slice(idx, idx + candidate.length)
-  }
-  return null
-})
-
-function measureTitleOverflow() {
-  const container = nowTextRef.value
-  const measurer = titleMeasureRef.value
-  if (!container || !measurer || !currentTrack.value) {
-    isTitleOverflowing.value = false
-    return
-  }
-  const available = container.clientWidth
-  const needed = measurer.scrollWidth
-  isTitleOverflowing.value = available > 0 && needed > available + 1
-}
-
-const useCompactWorkExcerpt = computed(() =>
-  isTitleOverflowing.value && Boolean(overflowWorkExcerpt.value),
-)
-
-const footerDisplay = computed(() => {
-  const raw = rawFooterDisplay.value
-  if (!raw) return null
-  if (useCompactWorkExcerpt.value && overflowWorkExcerpt.value) {
-    return {
-      title: overflowWorkExcerpt.value,
-      subtitle: '',
-    }
-  }
-  return raw
-})
-
-watch(() => currentTrack.value?.title, () => {
-  void nextTick(measureTitleOverflow)
-})
-
-onMounted(() => {
-  if (typeof ResizeObserver !== 'undefined') {
-    titleResizeObserver = new ResizeObserver(() => measureTitleOverflow())
-    if (nowTextRef.value) titleResizeObserver.observe(nowTextRef.value)
-  }
-  void nextTick(measureTitleOverflow)
-})
-
-onBeforeUnmount(() => {
-  titleResizeObserver?.disconnect()
-  titleResizeObserver = null
 })
 
 function openYouTubeOriginal() {
@@ -180,19 +111,16 @@ function toggleMute() {
         <MovIcon v-else name="equal" :size="20" />
         <MovSourceMark v-if="currentTrack" :source="currentSource" badge />
       </span>
-      <span ref="nowTextRef" class="now-text">
-        <span ref="titleMeasureRef" class="now-title-measure" aria-hidden="true">{{ rawFooterDisplay?.title || '' }}</span>
+      <span class="now-text">
         <span class="now-title mov-trunc">{{ footerDisplay ? footerDisplay.title : '未在播放' }}</span>
-        <span v-if="!useCompactWorkExcerpt" class="now-meta mov-trunc">{{ footerDisplay ? footerDisplay.subtitle : '选择一首录音开始聆听' }}</span>
+        <span class="now-meta mov-trunc">{{ footerDisplay ? footerDisplay.subtitle : '选择一首录音开始聆听' }}</span>
       </span>
     </button>
 
     <!-- 中：播放控制 + 进度条 -->
     <div class="bar-center">
       <div class="controls">
-        <button class="icon-btn" :class="{ on: player.shuffleEnabled }" title="随机播放" @click="player.toggleShuffle()">
-          <MovIcon name="shuffle" :size="18" />
-        </button>
+        <MovPlaybackModeButton mode="shuffle" :size="18" />
         <button class="icon-btn" title="上一首" :disabled="!currentTrack" @click="player.previous()">
           <MovIcon name="prev" :size="19" />
         </button>
@@ -210,14 +138,7 @@ function toggleMute() {
         <button class="icon-btn" title="下一首" :disabled="!currentTrack" @click="player.next()">
           <MovIcon name="next" :size="19" />
         </button>
-        <button
-          class="icon-btn"
-          :class="{ on: player.repeatMode !== 'off' }"
-          :title="player.repeatMode === 'one' ? '单曲循环' : player.repeatMode === 'all' ? '列表循环' : '循环关闭'"
-          @click="player.toggleRepeatMode()"
-        >
-          <MovIcon name="loop" :size="18" />
-        </button>
+        <MovPlaybackModeButton mode="repeat" :size="18" />
       </div>
       <div class="scrub">
         <span class="time">{{ fmtMs(displayPosMs) }}</span>
@@ -237,8 +158,9 @@ function toggleMute() {
       </div>
     </div>
 
-    <!-- 右：喜欢 / 音量 / B站外跳 / 定位 / 展开播放页 -->
+    <!-- 右：下载 / 喜欢 / 音量 / B站外跳 / 定位 / 展开播放页 -->
     <div class="util">
+      <MovDownloadButton :track="currentTrack" />
       <button
         class="icon-btn"
         :class="{ on: isLiked }"
@@ -372,16 +294,7 @@ function toggleMute() {
   flex: 1;
 }
 
-.now-title-measure {
-  position: absolute;
-  left: 0;
-  top: 0;
-  visibility: hidden;
-  pointer-events: none;
-  white-space: nowrap;
-  font-size: 14px;
-  font-weight: 500;
-}
+
 
 .now-title {
   font-size: 14px;
@@ -544,10 +457,18 @@ function toggleMute() {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
   .vol-range,
   .util-divider {
     display: none;
   }
+}
+
+@media (max-width: 920px) {
+  .util { gap: 1px; }
+  .util .icon-btn { width: 29px; }
+  .util .sleep-pill span { display: none; }
+  .util .sleep-pill { padding: 0 5px; }
+  .controls { gap: 6px; }
 }
 </style>

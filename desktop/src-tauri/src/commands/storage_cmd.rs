@@ -165,8 +165,7 @@ pub async fn get_storage_usage(
 
     let local_covers = app_data_dir.as_ref().map(|dir| dir.join("local-covers"));
     let custom_background = app_data_dir.as_ref().map(|dir| dir.join("background"));
-    let playlist_data = dirs_next::data_dir()
-        .map(|dir| dir.join("NeriPlayer").join("playlists.json"));
+    let playlist_data = crate::fsutil::user_data_dir().join("playlists.json");
     let known_data = known_data_paths(
         &image_cache,
         &download_staging,
@@ -175,14 +174,14 @@ pub async fn get_storage_usage(
         &download_roots,
         local_covers.as_deref(),
         custom_background.as_deref(),
-        playlist_data.as_deref(),
+        Some(&playlist_data),
     );
     sections.push(StorageUsageSection {
         id: "app_data".into(),
         items: vec![
             usage_item("local_covers", local_covers.as_deref(), None),
             usage_item("custom_background", custom_background.as_deref(), None),
-            usage_item("playlist_data", playlist_data.as_deref(), None),
+            usage_item("playlist_data", Some(&playlist_data), None),
             other_app_data_item(app_data_dir.as_deref(), &known_data),
         ],
     });

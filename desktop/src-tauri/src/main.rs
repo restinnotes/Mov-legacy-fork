@@ -6,11 +6,14 @@ use mov_desktop::auth;
 use mov_desktop::classical::ClassicalLowPower;
 use mov_desktop::commands::{
     auth_cmd, download_cmd, image_cmd, library_cmd, listen_together_cmd, lyrics_cmd, player_cmd,
-    recommend_cmd, search_cmd, settings_cmd, source_cmd, stats_cmd, storage_cmd, sync_cmd, debug_cmd, marker_cmd,};
+    community_cmd, recommend_cmd, search_cmd, settings_cmd, source_cmd, stats_cmd, storage_cmd, sync_cmd, debug_cmd, marker_cmd,};
 use mov_desktop::state::AppState;
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
+
+#[cfg(windows)]
+mod taskbar_icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlaybackFinishState {
@@ -91,6 +94,8 @@ fn main() {
             #[cfg(not(target_os = "macos"))]
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_decorations(false);
+                #[cfg(windows)]
+                taskbar_icon::apply(&win, win.scale_factor().unwrap_or(1.0));
             }
 
             // macOS: 挂载空 NSToolbar 并启用 Unified 工具栏样式（macOS 11+），
@@ -208,6 +213,8 @@ fn main() {
                 let mut media_update_counter: u32 = 0;
                 // 缓存上次发送给 media session 的元数据 ID，避免重复设置
                 let mut last_media_track_id = String::new();
+                let mut last_paused_position = None;
+                let mut last_media_position = None;
                 // 每 300 tick（约 60s）回收一次服务端轮换的 Cookie
                 let mut cookie_sync_counter: u32 = 0;
 
@@ -252,6 +259,8 @@ fn main() {
                     let snapshot = {
                         let player = state.player.lock();
                         if player.current_path.is_none() {
+                            last_paused_position = None;
+                            last_media_position = None;
                             last_ended = false;
                             // 空闲时也更新 media session 状态
                             if !last_media_track_id.is_empty() {
@@ -301,7 +310,9 @@ fn main() {
                     if last_position_emit.elapsed() >= position_emit_interval {
                         last_position_emit = std::time::Instant::now();
                         // 发射事件（无锁）
-                        if snap_playing || snap_pos > 0 {
+                        let paused = (!snap_playing).then_some((snap_generation, snap_pos, snap_dur));
+                        if snap_playing || paused != last_paused_position {
+                            last_paused_position = paused;
                             let _ = handle_ticker.emit(
                                 "player:position",
                                 serde_json::json!({
@@ -348,7 +359,11 @@ fn main() {
 
                         if media_update_counter >= 5 {
                             media_update_counter = 0;
-                            ms.update_playback(snap_playing, snap_pos);
+                            let position = (snap_generation, snap_playing, snap_pos);
+                            if snap_playing || last_media_position != Some(position) {
+                                ms.update_playback(snap_playing, snap_pos);
+                                last_media_position = Some(position);
+                            }
                         }
                     }
 
@@ -474,6 +489,8 @@ fn main() {
             library_cmd::update_playlist_track,
             library_cmd::list_favorite_playlists,
             search_cmd::search,
+            search_cmd::search_netease_albums,
+            search_cmd::search_bilibili_page,
             image_cmd::fetch_bilibili_cover,
             lyrics_cmd::parse_lrc_content,
             lyrics_cmd::load_lyrics_file,
@@ -497,6 +514,9 @@ fn main() {
             settings_cmd::get_log_dir,
             settings_cmd::get_netease_song_url,
             settings_cmd::get_qq_song_url,
+            mov_desktop::api::qq::catalog::qq_account,
+            mov_desktop::api::qq::catalog::qq_browse,
+            auth_cmd::login_qq,
             settings_cmd::get_bili_audio_url,
             settings_cmd::get_youtube_audio_url,
             settings_cmd::save_file_bytes,
@@ -539,6 +559,7 @@ fn main() {
             recommend_cmd::get_bili_fav_folder_info,
             recommend_cmd::get_bili_favorite_items,
             recommend_cmd::get_bili_music_updates,
+            recommend_cmd::get_bili_classical_radar,
             recommend_cmd::validate_auth,
             recommend_cmd::get_netease_playlist_detail,
             recommend_cmd::get_youtube_playlist_detail,
@@ -560,7 +581,19 @@ fn main() {
             sync_cmd::import_config,
             sync_cmd::get_webdav_sync_config,
             sync_cmd::configure_webdav_sync,
+            community_cmd::mov_legacy_contribution_years,
+            community_cmd::mov_withdraw_contribution,
+            community_cmd::mov_local_daily_stats,
+            community_cmd::mov_open_stats_status,
+            community_cmd::mov_open_stats_upload,
+            community_cmd::mov_open_stats_mine,
+            community_cmd::mov_open_stats_withdraw_all,
+            community_cmd::mov_open_stats_summary,
+            community_cmd::mov_check_update,
             sync_cmd::mov_cloud_auth,
+            sync_cmd::mov_cloud_key,
+            sync_cmd::mov_handoff_choice,
+            sync_cmd::mov_playback,
             sync_cmd::mov_cloud_logout,
             sync_cmd::sync_webdav,
             sync_cmd::disconnect_webdav_sync,
@@ -607,6 +640,20 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            #[cfg(windows)]
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. },
+                ..
+            } = &event
+            {
+                if label == "main" {
+                    if let Some(win) = app_handle.get_webview_window(label) {
+                        taskbar_icon::apply(&win, *scale_factor);
+                    }
+                }
+            }
+
             // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
             // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
             if let tauri::RunEvent::ExitRequested { .. } = event {

@@ -3,11 +3,16 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMovWorkspaceStore, type RailPlaylistItem } from '@/stores/movWorkspace'
 import MovIcon from './MovIcon.vue'
+import { useDownloadStore } from '@/stores/download'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 
 const route = useRoute()
 const router = useRouter()
 const ws = useMovWorkspaceStore()
+const downloads = useDownloadStore()
+const activeCount = computed(() => downloads.activeDownloads.filter(task =>
+  task.status === 'resolving' || task.status === 'downloading' || task.status === 'cancelling',
+).length)
 
 const dropTargetId = ref<number | null>(null)
 
@@ -20,15 +25,16 @@ const primaryNav = [
 const musicNav = [
   { name: 'smart', icon: 'smart', label: '智能歌单' },
   { name: 'recent', icon: 'history', label: '最近播放' },
+  { name: 'downloads', icon: 'download', label: '下载管理' },
   { name: 'playback-stats', icon: 'stats', label: '播放统计' },
 ]
 
 const visiblePlaylists = computed(() => ws.railPlaylists)
 
 function isActiveNav(name: string): boolean {
-  if (name === 'home') return route.name === 'home' || route.name === 'music-feed'
+  if (name === 'home') return route.name === 'home' || route.name === 'music-feed' || route.name === 'bili-radar'
   if (name === 'library') {
-    return route.name === 'library' || route.name === 'downloads' || route.name === 'bili-playlist' || route.name === 'netease-playlist' || route.name === 'youtube-playlist' || route.name === 'favorite-playlist'
+    return route.name === 'library' || route.name === 'bili-playlist' || route.name === 'netease-playlist' || route.name === 'netease-album' || route.name === 'netease-artist' || route.name === 'youtube-playlist' || route.name === 'favorite-playlist'
   }
   return route.name === name
 }
@@ -105,6 +111,7 @@ async function onDrop(e: DragEvent, pl: RailPlaylistItem) {
       >
         <MovIcon :name="item.icon" :size="18" />
         <span class="nav-label">{{ item.label }}</span>
+        <small v-if="item.name === 'downloads' && activeCount" class="pl-count">{{ activeCount }}</small>
       </button>
 
       <div class="railcap">

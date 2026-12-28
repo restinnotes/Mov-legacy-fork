@@ -135,7 +135,7 @@ pub async fn sync_github(
                 &remote_version.file_name,
                 &content,
                 remote_version.sha.as_deref().unwrap_or_default(),
-                "Sync from NeriPlayer Desktop",
+                "Sync from Mov. Desktop",
             )
             .await
         {
@@ -302,15 +302,16 @@ async fn fetch_remote_snapshot(
 pub async fn sync_webdav(
     http: &reqwest::Client,
     config: &mut WebDavSyncConfig,
+    vault: Option<super::mov::Vault>,
+    require_encrypted: bool,
     local_data: &SyncData,
     playlist_epoch: u64,
 ) -> AppResult<SyncOutcome> {
     let _sync_guard = acquire_sync_lock().await;
     ensure_local_playlist_epoch(playlist_epoch)?;
-    let api = WebDavApiClient::new(http, &config.server_url, &config.username, &config.password, &config.base_path);
-
-    // 验证连接
-    api.validate_connection().await?;
+    let migrate = vault.is_some() && !require_encrypted;
+    let api = WebDavApiClient::new(http, &config.server_url, &config.username, &config.password, &config.base_path)
+        .with_vault(vault, require_encrypted);
 
     // 拉取远程文件
     let (remote_content, remote_fingerprint, remote_etag) = match api.get_file_content().await? {
@@ -363,7 +364,7 @@ pub async fn sync_webdav(
             config.last_sync_time,
             &base_snapshot,
         );
-        let remote_changed = remote_fingerprint != config.last_remote_fingerprint;
+        let remote_changed = migrate || remote_fingerprint != config.last_remote_fingerprint;
         if !remote_changed && !merge::has_data_changed(&remote_data, &merged) {
             final_fingerprint = Some(remote_fingerprint.clone());
             final_merged = Some(merged);
@@ -459,7 +460,7 @@ pub fn build_local_sync_data(
     // 从 store 读取本地歌单数据
     // 当前歌单系统使用文件存储，构建 SyncData
     let device_id = get_or_create_device_id(app);
-    let hostname = whoami::fallible::hostname().unwrap_or_else(|_| "Desktop".into());
+
 
     let stored_history = if history_entries.is_none() || history_deletions.is_none() {
         Some(load_recent_play_history()?)
@@ -487,7 +488,7 @@ pub fn build_local_sync_data(
     Ok(SyncData {
         version: "2.0".into(),
         device_id,
-        device_name: format!("NeriPlayer Desktop ({})", hostname),
+        device_name: "Mov. Desktop".into(),
         last_modified: chrono::Utc::now().timestamp_millis(),
         playlists: load_local_playlists(app)?,
         favorite_playlists: load_favorite_playlists()?,
@@ -548,10 +549,7 @@ struct PersistedRecentPlayHistory {
 }
 
 fn recent_play_history_path() -> std::path::PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push("recent-play-history.json");
-    path
+    crate::fsutil::user_data_dir().join("recent-play-history.json")
 }
 
 fn load_recent_play_history() -> AppResult<PersistedRecentPlayHistory> {
@@ -579,18 +577,25 @@ fn save_recent_play_history(data: &SyncData) {
 }
 
 fn with_history(mut result: SyncResult, data: &SyncData) -> SyncResult {
-    let entries: Vec<SyncHistoryEntry> = data
-        .recent_plays
-        .iter()
-        .map(|entry| SyncHistoryEntry {
-            track: sync_song_to_track(&entry.song),
-            played_at: entry.played_at,
-            resume_position_ms: entry.resume_position_ms.max(0),
+    let entries: Vec<_> = data.recent_plays.iter().map(|entry| {
+        let mut track = serde_json::json!(sync_song_to_track(&entry.song));
+        // The sync file encodes ids as i64. WebView JSON numbers would round these.
+        if let Some(payload) = track.get_mut("sync_payload") {
+            payload["id"] = serde_json::json!(entry.song.id);
+        }
+        serde_json::json!({
+            "track": track,
+            "playedAt": entry.played_at,
+            "resumePositionMs": entry.resume_position_ms.max(0),
         })
-        .collect();
+    }).collect();
     result.history = Some(serde_json::json!({
         "entries": entries,
-        "deletions": &data.recent_play_deletions,
+        // Keep 64-bit identities exact at the JS boundary without changing the sync file format.
+        "deletions": data.recent_play_deletions.iter().map(|d| serde_json::json!({
+            "songId": d.song_id, "album": d.album, "mediaUri": d.media_uri,
+            "deletedAt": d.deleted_at, "deviceId": d.device_id,
+        })).collect::<Vec<_>>(),
     }));
     result
 }
@@ -671,10 +676,7 @@ pub fn attach_sync_membership_token_pub(
 
 /// 歌单文件路径（与 library_cmd 保持一致）
 fn playlists_path() -> std::path::PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push("playlists.json");
-    path
+    crate::fsutil::user_data_dir().join("playlists.json")
 }
 
 pub fn tracks_to_sync_songs_pub(tracks: &[TrackInfo]) -> Vec<SyncSong> {
@@ -870,7 +872,13 @@ fn sync_platform_identity(track: &TrackInfo) -> SyncPlatformIdentity {
     }
 
     if let Some(bili_id) = track.id.strip_prefix("bilibili:") {
-        let sub_audio_id = bilibili_cid_from_album(&track.album);
+        let sub_audio_id = track.sync_payload.as_ref()
+            .and_then(|song| song.sub_audio_id.as_deref())
+            .map(str::trim)
+            .filter(|cid| !cid.is_empty() && *cid != "0" && cid.chars().all(|c| c.is_ascii_digit()))
+            .map(String::from)
+            .or_else(|| bilibili_cid_from_album(&track.album))
+            .or_else(|| track.sync_payload.as_ref().and_then(|song| bilibili_cid_from_album(&song.album)));
         let sub_audio = sub_audio_id.as_deref().unwrap_or("");
         return SyncPlatformIdentity {
             id: stable_remote_android_id("bilibili", bili_id, sub_audio).to_string(),
@@ -1222,10 +1230,7 @@ fn save_synced_playlists_locked(merged: &SyncData) -> AppResult<()> {
 
 /// 收藏歌单存储路径
 fn favorites_path() -> std::path::PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push("favorites.json");
-    path
+    crate::fsutil::user_data_dir().join("favorites.json")
 }
 
 /// 保存收藏歌单（FavoritePlaylist）
@@ -1276,10 +1281,7 @@ fn load_local_playlist_song_deletions() -> AppResult<Vec<SyncPlaylistSongDeletio
 // Base Snapshot：用于三方歌曲合并的删除检测
 /// snapshot 文件路径
 fn base_snapshot_path(scope: &str) -> std::path::PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push(format!("sync-base-snapshot-{}.json", scope));
-    path
+    crate::fsutil::user_data_dir().join(format!("sync-base-snapshot-{}.json", scope))
 }
 
 /// 加载上次同步后每个歌单的歌曲 stable_key 集合
@@ -1455,7 +1457,7 @@ mod tests {
     #[test]
     fn corrupt_optional_json_is_quarantined_and_returns_error() {
         let dir = std::env::temp_dir().join(format!(
-            "neri-sync-optional-json-{}-{}",
+            "mov-sync-optional-json-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
@@ -1482,6 +1484,44 @@ mod tests {
         assert_eq!(std::fs::read(quarantined[0].path()).unwrap(), b"{not-json");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn webview_history_keeps_large_ids_as_strings_in_both_directions() {
+        let id = "-9123456789876543210";
+        let mut part = track("bilibili:BV1Q4y1x7x9z", 0);
+        part.source = TrackSource::Bilibili;
+        part.sync_payload = Some(SyncSong {
+            id: id.into(),
+            sub_audio_id: Some("103".into()),
+            ..Default::default()
+        });
+        let data = SyncData {
+            recent_plays: history_entries_to_sync(&[SyncHistoryEntry {
+                track: part.clone(), played_at: 1, resume_position_ms: 42,
+            }], "device"),
+            recent_play_deletions: history_deletions_to_sync(&[SyncHistoryDeletion {
+                track: part, deleted_at: 2,
+            }], "device"),
+            ..Default::default()
+        };
+        let history = with_history(SyncResult::default(), &data).history.unwrap();
+        assert_eq!(history["entries"][0]["track"]["sync_payload"]["id"], id);
+        assert_eq!(history["deletions"][0]["songId"], id);
+        assert_eq!(history["entries"][0]["resumePositionMs"], 42);
+    }
+
+    #[test]
+    fn bili_history_prefers_explicit_part_for_partial_payloads() {
+        let mut part = track("bilibili:BV1Q4y1x7x9z", 0);
+        part.album = "Bilibili|101|BV1Q4y1x7x9z|Video".into();
+        part.sync_payload = Some(SyncSong {
+            sub_audio_id: Some("103".into()),
+            ..Default::default()
+        });
+        let song = track_to_sync_song(&part);
+        assert_eq!(song.id, stable_remote_android_id("bilibili", "BV1Q4y1x7x9z", "103").to_string());
+        assert_eq!(song.sub_audio_id.as_deref(), Some("103"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -55,7 +56,7 @@ const sortedItems = computed(() => {
 })
 
 // 对齐手机端 ClassicalListeningRows：同一套识别与统计分组逻辑（作曲家联名不重复计、多作品标为多作品、非古典/讲座独立归类）
-const dimensionRows = computed<ListeningRow[]>(() => {
+const measuredTracks = computed(() => {
   void classical.evidenceGeneration
   const engine = classical.compiled?.engine
   const sources: SourceMeasure[] = []
@@ -74,9 +75,14 @@ const dimensionRows = computed<ListeningRow[]>(() => {
       const bvid = extractTrackBvid(track)
       const observed = bvid ? getObservedBiliEvidence(bvid) : null
       const src = basicSourceFromTrack(track, observed?.description || '', observed)
-      evidence.set(item.identityKey, engine.recognize(src))
+      evidence.set(item.identityKey, engine.recognizeListening(src))
     }
   }
+  return { sources, evidence }
+})
+
+const dimensionRows = computed<ListeningRow[]>(() => {
+  const { sources, evidence } = measuredTracks.value
   return classicalListeningRows(sources, evidence, activeDimension.value, stats.sortMode === 'playCount')
 })
 
@@ -279,7 +285,7 @@ onUnmounted(() => {
           :key="item.identityKey"
           class="track-item"
           :class="{ active: player.currentTrack?.id === item.id }"
-          @click="playStat(item)"
+          v-bind="trackRowBindings(() => playStat(item))"
         >
           <div class="track-index">
             <span class="index-num" :class="{ top: index < 3 }">{{ index + 1 }}</span>

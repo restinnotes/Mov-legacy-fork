@@ -432,7 +432,7 @@ function findPlaylistShelfContents(root: any): any[] {
   }
 
   // 后端分页合并后的兜底字段
-  const merged = root?._neriMergedContinuationItems
+  const merged = root?._movMergedContinuationItems
   if (Array.isArray(merged) && merged.length) return merged
 
   return []

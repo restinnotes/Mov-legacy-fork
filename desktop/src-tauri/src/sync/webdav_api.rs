@@ -1,4 +1,5 @@
 // WebDAV API 客户端
+use super::mov::{self, Vault};
 use reqwest::Client;
 use sha2::{Sha256, Digest};
 
@@ -15,6 +16,8 @@ pub struct WebDavApiClient {
     username: String,
     password: String,
     base_path: String,
+    vault: Option<Vault>,
+    require_encrypted: bool,
 }
 
 const SYNC_FILENAME: &str = "neriplayer-sync.json";
@@ -35,11 +38,18 @@ impl WebDavApiClient {
     pub fn new(http: &Client, server_url: &str, username: &str, password: &str, base_path: &str) -> Self {
         Self {
             http: http.clone(),
-            server_url: server_url.trim_end_matches('/').to_string(),
+            server_url: mov::canonical(server_url).trim_end_matches('/').to_string(),
             username: username.to_string(),
             password: password.to_string(),
             base_path: base_path.to_string(),
+            vault: None, require_encrypted: false,
         }
+    }
+
+    pub fn with_vault(mut self, vault: Option<Vault>, require_encrypted: bool) -> Self {
+        self.vault = vault;
+        self.require_encrypted = require_encrypted;
+        self
     }
 
     fn remote_url(&self) -> String {
@@ -87,7 +97,7 @@ impl WebDavApiClient {
             .send().await?;
 
         let status = resp.status().as_u16();
-        if status == 404 {
+        if status == 404 && !self.require_encrypted {
             return Ok(None);
         }
         if status == 401 || status == 403 {
@@ -124,6 +134,14 @@ impl WebDavApiClient {
                 content.len()
             )));
         }
+        if mov::official(&self.server_url) && etag.is_none() {
+            return Err(AppError::Api("云端缺少版本号，已暂停同步".into()));
+        }
+        let content = if content.starts_with(b"MOV1") {
+            self.vault.as_ref().ok_or_else(|| AppError::Crypto(mov::LOCKED.into()))?.open("sync", content)?
+        } else if self.require_encrypted {
+            return Err(AppError::Crypto("已加密账号意外收到未加密数据".into()));
+        } else { content };
         let fingerprint = Self::sha256_fingerprint(&content);
         Ok(Some((content, fingerprint, etag)))
     }
@@ -144,7 +162,7 @@ impl WebDavApiClient {
     ) -> AppResult<String> {
         let url = self.remote_url();
         // 省流传 GZIP 二进制，非省流传 JSON 文本；与 Android 的 mediaType 选择一致
-        let media_type = if data_saver {
+        let media_type = if data_saver || self.vault.is_some() {
             "application/octet-stream"
         } else {
             "application/json; charset=utf-8"
@@ -155,9 +173,15 @@ impl WebDavApiClient {
             .header("Content-Type", media_type);
         if let Some(etag) = if_match {
             request = request.header(reqwest::header::IF_MATCH, etag);
+        } else if mov::official(&self.server_url) {
+            request = request.header(reqwest::header::IF_NONE_MATCH, "*");
         }
+        let payload = match &self.vault {
+            Some(vault) => vault.seal("sync", content)?,
+            None => content.to_vec(),
+        };
         let resp = request
-            .body(content.to_vec())
+            .body(payload)
             .send().await?;
 
         let status = resp.status().as_u16();

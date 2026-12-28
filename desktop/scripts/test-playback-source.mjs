@@ -11,7 +11,8 @@ const source = (await readFile(sourceUrl, 'utf8')).replace(
   "from '@tauri-apps/api/core'",
   `from '${mockModuleUrl}'`,
 )
-const compiled = ts.transpileModule(source, {
+const resolved = source.replace('../sourceInspector/identity.ts', new URL('../src/modules/sourceInspector/identity.ts', import.meta.url).href)
+const compiled = ts.transpileModule(resolved, {
   compilerOptions: {
     module: ts.ModuleKind.ES2022,
     target: ts.ScriptTarget.ES2022,
@@ -341,4 +342,24 @@ await run('does not retry lower qualities after an unknown response failure', as
   assert.equal(calls, 1)
 })
 
+await run('QQ uses the synced MID and caches the delivered quality', async () => {
+  const item = { ...track(91), id: 'qq:abc', source: 'qq', syncPayload: { channelId: 'qq', audioId: 'abc' } }
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_qq_song_url')
+    assert.equal(args.songMid, 'abc')
+    return { url: 'https://music.example/M500abc.mp3', bitrate: 128000, format: 'mp3' }
+  }
+  const resolved = await resolvePlaybackSource(item, settings)
+  assert.equal(resolved?.qualityKey, 'standard')
+  assert.equal(resolved?.cacheKey, 'qq-abc-standard')
+  globalThis.__playbackInvoke = async () => ({ url: 'https://music.example/sample', is_preview: true })
+  const denied = await resolvePlaybackResult(item, settings, { forceRefresh: true })
+  assert.equal(denied.type, 'failure')
+  assert.equal(denied.message, 'qq_preview')
+})
+
 console.log('playback source tests passed')
+
+const oldPart = { id:'bilibili:123456', source:'bilibili', title:'A', artist:'', album:'', audioUrl:'', syncPayload:{cid:471} }
+assert.match(playbackCacheReadCandidates(oldPart, settings)[0].cacheKey, /-471-high$/)
+assert.doesNotMatch(playbackCacheReadCandidates({ ...oldPart, syncPayload:{}, album:'Bilibili|0|BV1Q4y1x7x9z' },settings)[0].cacheKey, /-0-high$/)

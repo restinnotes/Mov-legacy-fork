@@ -67,6 +67,8 @@ export interface WebDavSyncConfig extends SyncConfig {
   serverUrl: string
   username: string
   basePath: string
+  handoff?: boolean
+  vault?: 'off' | 'pending' | 'locked' | 'on'
 }
 
 export interface SyncResult {
@@ -88,7 +90,7 @@ export const useSyncStore = defineStore('sync', () => {
   })
   const webdav = ref<WebDavSyncConfig>({ configured: false, serverUrl: '', username: '', basePath: '', autoSync: false, lastSyncTime: 0 })
   const isMovCloudConnected = computed(() =>
-    webdav.value.configured && webdav.value.serverUrl.includes('sync.restinnotes.me'),
+    webdav.value.configured && webdav.value.serverUrl === 'https://mov-cloud-sync.restinnotes.workers.dev',
   )
   const syncFrequency = ref<SyncFrequency>('immediate')
 
@@ -126,6 +128,8 @@ export const useSyncStore = defineStore('sync', () => {
       webdav.value = {
         configured: wd.configured ?? false,
         serverUrl: wd.serverUrl ?? '',
+        vault: wd.vault ?? 'off',
+        handoff: wd.handoff === true,
         username: wd.username ?? '',
         basePath: wd.basePath ?? '',
         autoSync: wd.autoSync ?? false,
@@ -311,19 +315,92 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  /** Mov. 官方云同步账号注册/登录（sync.restinnotes.me） */
-  async function movCloudAuth(mode: 'login' | 'register', username: string, password: string) {
+  const cloudLocked = computed(() => webdav.value.vault === 'locked')
+  const cloudSyncing = ref(false)
+  const failureKey = 'mov:cloud-sync-failure'
+  type Failure = { account: string; time: number; reason: 'auth' | 'key' | 'network' | 'other' }
+  const failure = ref<Failure | null>(null)
+  function setFailure(value: Failure | null) {
+    failure.value = value
+    try {
+      if (value) localStorage.setItem(failureKey, JSON.stringify(value))
+      else localStorage.removeItem(failureKey)
+    } catch { /* A storage restriction should never interrupt sync. */ }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(failureKey) || 'null')
+    if (saved && Number.isFinite(saved.time) && typeof saved.account === 'string') failure.value = saved
+  } catch { /* No usable previous status. */ }
+  const cloudFailure = computed(() => {
+    const issue = failure.value
+    if (!isMovCloudConnected.value || !issue || issue.account !== webdav.value.username ||
+      issue.time < webdav.value.lastSyncTime) return null
+    const hint = issue.reason === 'auth' ? '请重新登录'
+      : issue.reason === 'key' ? '请检查加密与恢复设置'
+      : issue.reason === 'network' ? '无法连接，请检查网络' : '未能完成同步'
+    return { time: issue.time, hint }
+  })
+
+  const pending = ref(false)
+  let retryAt = 0
+  let retryMs = 15000
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  function cancelRetry() {
+    clearTimeout(retryTimer)
+    pending.value = false
+    retryAt = 0
+    retryMs = 15000
+  }
+  watch(() => [webdav.value.autoSync, webdav.value.serverUrl, webdav.value.username].join('|'), cancelRetry)
+  function reconnect() {
+    if (!webdav.value.autoSync || !isMovCloudConnected.value) return
+    retryAt = 0
+    if (isSyncing.value) {
+      clearTimeout(retryTimer)
+      retryTimer = setTimeout(reconnect, 5000)
+    } else void syncWebDav(true)
+  }
+  function defer() {
+    pending.value = true
+    clearTimeout(retryTimer)
+    retryAt = Date.now() + retryMs
+    retryTimer = setTimeout(reconnect, retryMs)
+    retryMs = Math.min(30 * 60000, retryMs * 2)
+  }
+
+  async function setHandoff(enabled: boolean) {
+    const account = webdav.value.username
+    try {
+      await invoke('mov_handoff_choice', { account, enabled })
+      if (account === webdav.value.username) webdav.value.handoff = enabled
+    } catch (e) { useToastStore().error(String(e)) }
+  }
+
+  async function setKey(code: string, create: boolean) {
+    if (isSyncing.value) return false
+    isSyncing.value = true
+    try {
+      await invoke('mov_cloud_key', { account: webdav.value.username, code, create })
+      await loadConfigs()
+    } catch (e) {
+      await loadConfigs()
+      useToastStore().error(String(e))
+      return false
+    } finally { isSyncing.value = false }
+    await syncWebDav(false)
+    return true
+  }
+
+  async function movCloudAuth(mode: 'login' | 'register', username: string, password: string, handoff: boolean, recoveryCode?: string) {
     dialogError.value = null
     const toast = useToastStore()
     try {
-      const res = await invoke<any>('mov_cloud_auth', { mode, username, password })
-      webdav.value = {
-        configured: true,
-        serverUrl: res.serverUrl || 'https://sync.restinnotes.me',
-        username: res.account || res.username || username.trim(),
-        basePath: res.basePath || 'dav',
-        autoSync: true,
-        lastSyncTime: 0,
+      await invoke('mov_cloud_auth', { mode, username, password, handoff, recoveryCode })
+      setFailure(null)
+      await loadConfigs()
+      if (webdav.value.vault === 'locked') {
+        toast.show('已登录，请在端到端加密设置中输入恢复码', 'info')
+        return true
       }
       toast.success(mode === 'register' ? '注册成功，正在同步云端数据…' : '登录成功，正在同步云端数据…')
       void syncWebDav(false)
@@ -339,6 +416,7 @@ export const useSyncStore = defineStore('sync', () => {
     const toast = useToastStore()
     try {
       await invoke('mov_cloud_logout')
+      setFailure(null)
       webdav.value = { configured: false, serverUrl: '', username: '', basePath: '', autoSync: false, lastSyncTime: 0 }
       toast.success('已退出 Mov. 云同步账号')
     } catch (e: any) {
@@ -351,6 +429,7 @@ export const useSyncStore = defineStore('sync', () => {
     dialogError.value = null
     try {
       await invoke('configure_webdav_sync', { serverUrl, username, password, basePath })
+      setFailure(null)
       webdav.value = {
         configured: true, serverUrl, username, basePath: basePath || '', autoSync: true, lastSyncTime: 0,
       }
@@ -364,9 +443,16 @@ export const useSyncStore = defineStore('sync', () => {
 
   /** 执行 WebDAV 同步。silent=true 时成功不弹 toast（自动同步场景） */
   async function syncWebDav(silent = false) {
-    if (isSyncing.value) return
+    if (isSyncing.value || (silent && retryAt > Date.now())) return
+    if (cloudLocked.value) {
+      if (!silent) useToastStore().error('请先在设置中输入云同步恢复码')
+      return
+    }
     const toast = useToastStore()
     const history = useHistoryStore()
+    const account = isMovCloudConnected.value ? webdav.value.username : null
+    const sameCloud = () => account !== null && isMovCloudConnected.value && webdav.value.username === account
+    cloudSyncing.value = account !== null
     isSyncing.value = true
     try {
       const historySnapshot = history.getSyncSnapshot()
@@ -386,12 +472,27 @@ export const useSyncStore = defineStore('sync', () => {
       if (!silent) {
         toast.success(t('settings.webdav_sync_success'))
       }
+      if (sameCloud()) setFailure(null)
+      cancelRetry()
       await loadConfigs()
     } catch (e: any) {
+      if (account !== null) {
+        await loadConfigs()
+        if (!sameCloud()) return
+        const message = String(e)
+        const reason = /\b(401|403)\b|authentication failed/i.test(message) ? 'auth'
+          : /Crypto error/.test(message) ? 'key'
+          : /Network error|timed out|offline/i.test(message) ? 'network' : 'other'
+        setFailure({ account, time: Date.now(), reason })
+        if (!webdav.value.autoSync || reason === 'auth' || reason === 'key' || cloudLocked.value) {
+          cancelRetry()
+        } else defer()
+      }
       if (!webdav.value.autoSync || !silent) {
         toast.error(e?.toString() || 'Sync failed')
       }
     } finally {
+      cloudSyncing.value = false
       isSyncing.value = false
     }
   }
@@ -401,6 +502,7 @@ export const useSyncStore = defineStore('sync', () => {
     const toast = useToastStore()
     try {
       await invoke('disconnect_webdav_sync')
+      setFailure(null)
       webdav.value = { configured: false, serverUrl: '', username: '', basePath: '', autoSync: false, lastSyncTime: 0 }
       toast.success(t('settings.webdav_disconnected'))
     } catch (e) {
@@ -511,7 +613,7 @@ export const useSyncStore = defineStore('sync', () => {
     loadConfigs,
     validateGitHubToken, createGitHubRepo, useExistingGitHubRepo,
     configureGitHub, syncGitHub, syncAuto, disconnectGitHub,
-    movCloudAuth, movCloudLogout,
+    movCloudAuth, movCloudLogout, setHandoff, setKey, pending, reconnect, cloudSyncing, cloudFailure,
     configureWebDav, syncWebDav, disconnectWebDav,
     clearCache, exportPlaylists, importPlaylists, exportConfig, importConfig,
   }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { trackRowBindings } from '@/modules/playback/trackRow'
+import { downloadKey, platformTrackId } from '@/modules/download/identity'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 
@@ -24,13 +26,10 @@ import {
   type ContextMenuItem,
 } from '@/utils/contextMenu'
 import {
-  filterLocalArtists,
-  groupLocalArtists,
-  loadArtistSourceTracks,
-  sortLocalArtists,
-  type LocalArtistSortMode,
-  type LocalArtistSummary,
-} from '@/modules/library/localArtists'
+  libraryCollections, libraryScope, offlineRows, LIKED_NAMES, LOCAL_NAMES,
+  type LibraryScope, type SavedCollection,
+} from '@/modules/library/shelves'
+import { formatTrackDuration } from '@/utils/timeFormat'
 import { createLogger } from '@/utils/logger'
 import { usePointerListReorder } from '@/composables/usePointerListReorder'
 
@@ -46,41 +45,25 @@ const auth = useAuthStore()
 const downloadStore = useDownloadStore()
 const toast = useToastStore()
 
-// 喜欢的歌曲计数
-const likedCount = computed(() => recommend.likedSongIds.size)
-
-const tabs = computed(() => [
-  { label: t('library.tab_local'), icon: 'folder_open', source: null as string | null, key: 'local' },
-  { label: t('library.tab_favorites'), icon: 'favorite', source: null as string | null, key: 'favorites' },
-  { label: t('library.tab_downloads'), icon: 'download', source: null as string | null, key: 'downloads' },
-  // 网易云歌单与专辑合成一个板块，内部再分类（对齐 Android
-  // LibraryTab.NETEASEALBUM.asVisibleLibraryTab() == NETEASE）
-  { label: t('library.tab_netease'), icon: 'queue_music', source: 'netease', key: 'netease' },
-  { label: t('library.bilibili_favorites'), icon: 'video_library', source: 'bilibili', key: 'bilibili_favorites' },
-  { label: 'YouTube Music', icon: 'subscriptions', source: 'youtube', key: 'youtube_playlists' },
+interface LibraryTab { key: LibraryScope; label: string; icon?: string; source?: string }
+const tabs = computed<LibraryTab[]>(() => [
+  { label: t('library.tab_all'), icon: 'library_music', key: 'all' },
+  { label: 'Mov.', source: 'mov', key: 'mov' },
+  { label: t('library.tab_bili'), source: 'bilibili', key: 'bilibili' },
+  { label: t('library.tab_netease'), source: 'netease', key: 'netease' },
+  { label: 'YouTube', source: 'youtube', key: 'youtube' },
+  { label: t('library.tab_offline'), icon: 'download', key: 'offline' },
 ])
-// 根据路由 query 参数设置初始标签；旧的 netease_albums / netease_playlists 仍可用
-const tabKeyToIndex: Record<string, number> = {
-  local: 0, favorites: 1, downloads: 2,
-  netease: 3, netease_playlists: 3, netease_albums: 3,
-  bilibili_favorites: 4, youtube_playlists: 5,
-}
-type NeteaseCategory = 'playlists' | 'albums'
-const neteaseCategory = ref<NeteaseCategory>('playlists')
-const initialTab = typeof route.query.tab === 'string' ? (tabKeyToIndex[route.query.tab] ?? 0) : 0
-if (route.query.tab === 'netease_albums') neteaseCategory.value = 'albums'
-const activeTab = ref(initialTab)
-
-// 监听路由 query 变化（同页面内导航）
-watch(() => route.query.tab, (tab) => {
-  if (typeof tab === 'string' && tab in tabKeyToIndex) {
-    activeTab.value = tabKeyToIndex[tab]
-  }
+const activeTab = ref<LibraryScope>(libraryScope(route.query.tab))
+watch(() => route.query.tab, tab => {
+  if (route.name === 'library' && tab !== undefined) activeTab.value = libraryScope(tab)
 })
+watch(activeTab, exitMultiSelect)
 
 // 真实播放列表
-interface PlaylistInfo { id: number; name: string; track_count: number; modified_at: number; cover_url: string | null }
+interface PlaylistInfo { id: number; name: string; track_count: number; duration_ms: number; modified_at: number; cover_url: string | null }
 const playlists = ref<PlaylistInfo[]>([])
+const importedLists = ref<PlaylistInfo[]>([])
 
 // 多选模式
 const isMultiSelectMode = ref(false)
@@ -105,14 +88,14 @@ function togglePlaylistSelection(id: number) {
   else set.add(id)
 }
 function selectAll() {
-  for (const pl of playlists.value) {
+  for (const pl of filteredPlaylists.value) {
     if (!LIKED_NAMES.includes(pl.name) && !LOCAL_NAMES.includes(pl.name)) {
       selectedPlaylists.value.add(pl.id)
     }
   }
 }
 function invertSelection() {
-  for (const pl of playlists.value) {
+  for (const pl of filteredPlaylists.value) {
     if (LIKED_NAMES.includes(pl.name) || LOCAL_NAMES.includes(pl.name)) continue
     if (selectedPlaylists.value.has(pl.id)) selectedPlaylists.value.delete(pl.id)
     else selectedPlaylists.value.add(pl.id)
@@ -209,7 +192,7 @@ function markLibraryCoverFailed(scope: string, id: string | number, url?: string
 async function loadPlaylists() {
   try {
     const raw = await invoke<PlaylistInfo[]>('list_playlists')
-    // 排序：「我喜欢的音乐」置顶，「本地音乐」置底，其余保持原序
+    // 喜欢置顶，导入文件由离线页展示。
     const liked: PlaylistInfo[] = []
     const localFiles: PlaylistInfo[] = []
     const normal: PlaylistInfo[] = []
@@ -228,7 +211,8 @@ async function loadPlaylists() {
         return ai - bi
       })
     }
-    playlists.value = [...liked, ...normal, ...localFiles]
+    playlists.value = [...liked, ...normal]
+    importedLists.value = localFiles
   } catch (e) {
     log.error('Load playlists failed:', e)
   }
@@ -304,6 +288,10 @@ function openCreateDialog() {
 
 async function confirmCreate() {
   if (!newPlaylistName.value.trim()) return
+  if (LOCAL_NAMES.includes(newPlaylistName.value.trim())) {
+    toast.error('这个名称用于离线文件，请换一个歌单名')
+    return
+  }
   try {
     await invoke('create_playlist', { name: newPlaylistName.value.trim() })
     showCreateDialog.value = false
@@ -318,17 +306,9 @@ const contextMenu = ref<{ show: boolean; x: number; y: number; playlist: Playlis
   show: false, x: 0, y: 0, playlist: null,
 })
 
-// 特殊歌单：跨语言匹配（同步数据可能是任何语言的名称）
-const LIKED_NAMES = ['我喜欢的音乐', '我喜歡的音樂', 'お気に入りの曲', 'Liked Songs']
-const LOCAL_NAMES = ['本地音乐', '本機音樂', 'ローカル音楽', 'Local Music']
 const ALL_PROTECTED = [...LIKED_NAMES, ...LOCAL_NAMES]
 
-// 每个 tab 的搜索（对齐 Android 各库页顶部的搜索栏）
-//
-// 按 tab 分别保存关键词，切回来时不会丢；本地页的歌手分类复用同一个
-// 搜索框实例（位置、尺寸不变，避免布局跳动），但绑定到歌手专用的
-// 关键词（要同时匹配歌手与其名下曲目）
-const tabQueries = ref<Record<number, string>>({})
+const tabQueries = ref<Partial<Record<LibraryScope, string>>>({})
 const tabQuery = computed({
   get: () => tabQueries.value[activeTab.value] ?? '',
   set: (value: string) => { tabQueries.value = { ...tabQueries.value, [activeTab.value]: value } },
@@ -340,106 +320,35 @@ function matchesQuery(query: string, ...fields: (string | number | undefined | n
   return fields.some((field) => String(field ?? '').toLowerCase().includes(trimmed))
 }
 
-// 所有 tab（含下载页与本地的两个分类）共用同一搜索栏，位置固定不动
-const isLocalArtistSearch = computed(() => activeTab.value === 0 && localCategory.value === 'artists')
-const tabSearchModel = computed({
-  get: () => (isLocalArtistSearch.value ? localArtistQuery.value : tabQuery.value),
-  set: (value: string) => {
-    if (isLocalArtistSearch.value) localArtistQuery.value = value
-    else tabQuery.value = value
-  },
-})
-const tabSearchHint = computed(() =>
-  isLocalArtistSearch.value ? t('library.local_artist_search_hint')
-  : activeTab.value === 2 ? t('library.download_search_hint')
-  : t('library.tab_search_hint'),
-)
+const tabSearchHint = computed(() => activeTab.value === 'offline'
+  ? t('library.download_search_hint') : t('library.tab_search_hint'))
 
 const filteredPlaylists = computed(() =>
-  playlists.value.filter((pl) => matchesQuery(tabQuery.value, displayName(pl))),
+  activeTab.value === 'mov' || activeTab.value === 'all'
+    ? playlists.value.filter(pl => matchesQuery(tabQuery.value, displayName(pl))) : [],
 )
-// 收藏分类: 歌单 / 歌手 (对齐 Android FavoritePlaylistList 的二级分类)
-const favoriteCategory = ref<'playlists' | 'artists'>('playlists')
-const playlistFavorites = computed(() =>
-  favoritePlaylists.value.filter((fpl) => fpl.source !== 'neteaseArtist'),
-)
-const artistFavorites = computed(() =>
-  favoritePlaylists.value.filter((fpl) => fpl.source === 'neteaseArtist'),
-)
-const filteredFavoritePlaylists = computed(() => {
-  const pool = favoriteCategory.value === 'artists' ? artistFavorites.value : playlistFavorites.value
-  return pool.filter((fpl) => matchesQuery(tabQuery.value, fpl.name, fpl.source))
-})
-const filteredNeteasePlaylists = computed(() =>
-  neteasePlaylists.value.filter((npl: any) => matchesQuery(tabQuery.value, npl.name)),
-)
-const filteredNeteaseAlbums = computed(() =>
-  recommend.userAlbums.filter((album: any) => matchesQuery(tabQuery.value, album.name, album.artist)),
-)
-const filteredBiliPlaylists = computed(() =>
-  biliPlaylists.value.filter((bpl: any) => matchesQuery(tabQuery.value, bpl.name)),
-)
-const filteredYoutubePlaylists = computed(() =>
-  youtubePlaylists.value.filter((ypl: any) => matchesQuery(tabQuery.value, ypl.name)),
-)
-// 下载页：同一关键词同时过滤进行中任务与已下载文件（标题/歌手不区分大小写）
+const collections = computed(() => libraryCollections(
+  activeTab.value, tabQuery.value, recommend.userPlaylists, recommend.userAlbums, favoritePlaylists.value,
+))
 const filteredActiveDownloads = computed(() =>
-  downloadStore.activeDownloads.filter((task) => matchesQuery(tabQuery.value, task.title, task.artist)),
+  downloadStore.activeDownloads.filter(task => matchesQuery(tabQuery.value, task.title, task.artist)),
 )
-const filteredDownloads = computed(() =>
-  downloadStore.downloads.filter((dl) => matchesQuery(tabQuery.value, dl.title, dl.artist)),
-)
+const imported = ref<TrackInfo[]>([])
+const offline = computed(() => offlineRows(imported.value, downloadStore.downloads)
+  .filter(({ track }) => matchesQuery(tabQuery.value, track.title, track.artist, track.album)))
 
-// 本地库分类：歌单 / 歌手（对齐 Android LOCAL_CATEGORY_ARTIST）
-type LocalCategory = 'playlists' | 'artists'
-const localCategory = ref<LocalCategory>('playlists')
-const localArtistSort = ref<LocalArtistSortMode>('name')
-const localArtistQuery = ref('')
-const localArtistTracks = ref<TrackInfo[]>([])
-const localArtistsLoading = ref(false)
-const showLocalArtistSort = ref(false)
-
-const localArtistSortModes: LocalArtistSortMode[] = ['name', 'song_count', 'recent']
-
-const localArtists = computed(() =>
-  sortLocalArtists(
-    filterLocalArtists(
-      groupLocalArtists(localArtistTracks.value, t('library.local_artist_unknown')),
-      localArtistQuery.value,
-    ),
-    localArtistSort.value,
-  ),
-)
-
-async function loadLocalArtistTracks(force = false) {
-  if (localArtistsLoading.value) return
-  if (localArtistTracks.value.length > 0 && !force) return
-  localArtistsLoading.value = true
+watch([activeTab, importedLists], async ([scope, lists], _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  if (scope !== 'offline') return
   try {
-    // 与歌手详情页共用同一个来源，避免两边口径漂移
-    localArtistTracks.value = await loadArtistSourceTracks()
-  } catch (e) {
-    log.error('Load local artist tracks failed:', e)
-    localArtistTracks.value = []
-  } finally {
-    localArtistsLoading.value = false
+    const results = await Promise.all(lists.map(({ id }) =>
+      invoke<unknown[]>('get_playlist_tracks', { id, readableFilesOnly: true })))
+    if (!stale) imported.value = results.flat().map(normalizeTrack)
+  } catch (error) {
+    if (!stale) log.error('Load imported files failed:', error)
   }
-}
-
-function switchLocalCategory(category: LocalCategory) {
-  if (localCategory.value === category) return
-  localCategory.value = category
-  if (category === 'artists') void loadLocalArtistTracks()
-}
-
-function openLocalArtist(artist: LocalArtistSummary) {
-  router.push({ name: 'local-artist', params: { name: artist.name } })
-}
-
-function playLocalArtist(artist: LocalArtistSummary) {
-  if (!artist.tracks.length) return
-  player.playAll(artist.tracks)
-}
+}, { immediate: true })
 
 async function ensureLocalPlaylistId(): Promise<number> {
   const raw = await invoke<PlaylistInfo[]>('list_playlists')
@@ -486,7 +395,6 @@ async function syncScannedTracksToLocalPlaylist(
   }
 
   await loadPlaylists()
-  if (localCategory.value === 'artists') await loadLocalArtistTracks(true)
 }
 
 async function selectAndScanLocalMusic() {
@@ -609,7 +517,11 @@ function handlePlaylistMenuClick(item: ContextMenuActionItem) {
   switch (item.id) {
     case 'select':
       closeContextMenu()
-      enterMultiSelect(playlist)
+      if (activeTab.value !== 'mov') {
+        activeTab.value = 'mov'
+        tabQuery.value = ''
+        nextTick(() => enterMultiSelect(playlist))
+      } else enterMultiSelect(playlist)
       break
     case 'rename':
       requestRename(playlist)
@@ -622,6 +534,10 @@ function handlePlaylistMenuClick(item: ContextMenuActionItem) {
 
 async function confirmRename() {
   if (!renameTarget.value || !renameValue.value.trim()) return
+  if (LOCAL_NAMES.includes(renameValue.value.trim())) {
+    toast.error('这个名称用于离线文件，请换一个歌单名')
+    return
+  }
   try {
     await invoke('rename_playlist', { id: renameTarget.value.id, name: renameValue.value.trim() })
     showRenameDialog.value = false
@@ -644,7 +560,7 @@ async function confirmDeleteSelected() {
   // 兜底再过滤一次受保护歌单：即使选择集被其它路径污染也绝不删除系统歌单
   const ids = [...selectedPlaylists.value].filter((id) => {
     const pl = playlists.value.find(p => p.id === id)
-    return !pl || !isProtectedPlaylist(pl)
+    return pl && !isProtectedPlaylist(pl)
   })
   try {
     for (const id of ids) {
@@ -658,24 +574,11 @@ async function confirmDeleteSelected() {
   }
 }
 
-// 网易云用户歌单
-const neteasePlaylists = computed(() => recommend.userPlaylists['netease'] || [])
-// 哔哩哔哩收藏夹
-const biliPlaylists = computed(() => recommend.userPlaylists['bilibili'] || [])
-// YouTube Music 资料库歌单
-const youtubePlaylists = computed(() => recommend.userPlaylists['youtube'] || [])
-
-// 收藏歌单（从同步数据中获取）
-interface FavoritePlaylist {
-  id: string; name: string; coverUrl: string; trackCount: number; source: string;
-  songs: any[]; addedTime: number; modifiedAt: number; isDeleted: boolean;
-  browseId: string; playlistId: string;
-}
-const favoritePlaylists = ref<FavoritePlaylist[]>([])
+const favoritePlaylists = ref<SavedCollection[]>([])
 
 /// 对齐 Android LibraryScreen: 按 source 跳平台详情页懒加载曲目,
 /// 无法定位平台页时才退回同步曲目快照的本地详情
-function openFavorite(fpl: FavoritePlaylist) {
+function openFavorite(fpl: SavedCollection) {
   switch (fpl.source) {
     case 'netease':
       router.push({ name: 'netease-playlist', params: { id: fpl.id } })
@@ -715,9 +618,6 @@ async function loadFavorites() {
       coverUrl: f.coverUrl ?? f.cover_url ?? '',
       trackCount: f.trackCount ?? f.track_count ?? f.songs?.length ?? 0,
       source: f.source ?? '',
-      songs: f.songs ?? [],
-      addedTime: f.addedTime ?? f.added_time ?? 0,
-      modifiedAt: f.modifiedAt ?? f.modified_at ?? 0,
       isDeleted: f.isDeleted ?? f.is_deleted ?? false,
       browseId: f.browseId ?? f.browse_id ?? '',
       playlistId: f.playlistId ?? f.playlist_id ?? '',
@@ -736,18 +636,6 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return bytes + ' B'
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
-}
-
-function playDownloadedTrack(dl: any) {
-  player.play({
-    id: dl.id,
-    title: dl.title,
-    artist: dl.artist,
-    album: dl.album,
-    durationMs: dl.durationMs,
-    coverUrl: dl.coverUrl || '',
-    audioUrl: dl.filePath,
-  })
 }
 
 // 下载列表右键菜单
@@ -843,7 +731,7 @@ async function confirmDlDelete() {
 }
 
 function isDownloadedTrackInUse(track: any) {
-  return player.isPlayingFromDownload && player.currentTrack?.id === track?.id
+  return player.isPlayingFromDownload && !!player.currentTrack && downloadKey(player.currentTrack) === track?.id
 }
 
 async function redownloadDownloadedTrack(track: any) {
@@ -851,7 +739,7 @@ async function redownloadDownloadedTrack(track: any) {
   closeDlContextMenu()
   player.handleDownloadedFileRemoved(track.id, track.filePath)
   await downloadStore.redownloadTrack({
-    id: track.id,
+    id: platformTrackId(track.id),
     title: track.title,
     artist: track.artist,
     album: track.album || '',
@@ -935,19 +823,12 @@ function ensurePlatformData(platform: string, loaded: boolean, force = false) {
     .finally(() => inFlightPlatforms.delete(platform))
 }
 
-function syncActiveTabData(force = false) {
-  switch (activeTab.value) {
-    case 3:
-      ensurePlatformData('netease', neteasePlaylists.value.length > 0, force)
-      break
-    case 4:
-      ensurePlatformData('bilibili', biliPlaylists.value.length > 0, force)
-      break
-    case 5:
-      ensurePlatformData('youtube', youtubePlaylists.value.length > 0, force)
-      break
-    default:
-      break
+function syncActiveTabData() {
+  for (const platform of ['bilibili', 'netease', 'youtube']) {
+    // YouTube 仅在用户进入该来源后主动拉取，全部页可复用已有缓存。
+    if (activeTab.value === platform || (activeTab.value === 'all' && platform !== 'youtube')) {
+      ensurePlatformData(platform, !!recommend.userPlaylists[platform]?.length)
+    }
   }
 }
 
@@ -977,7 +858,8 @@ onUnmounted(() => window.removeEventListener(AUTH_CHANGED_EVENT, handleAuthChang
 let unlistenPlaylistsChanged: UnlistenFn | null = null
 onMounted(async () => {
   unlistenPlaylistsChanged = await listen('playlists-changed', () => {
-    loadPlaylists()
+    void loadPlaylists()
+    void loadFavorites()
   })
 })
 onUnmounted(() => {
@@ -990,16 +872,7 @@ onUnmounted(() => {
     <header class="lib-header">
       <h1 class="page-title">{{ t('library.title') }}</h1>
       <div class="header-actions">
-        <button
-          v-if="!isMultiSelectMode"
-          class="header-action"
-          :title="t('stats.title')"
-          :aria-label="t('stats.title')"
-          @click="router.push({ name: 'playback-stats' })"
-        >
-          <span class="material-symbols-rounded">bar_chart</span>
-        </button>
-        <button v-if="activeTab === 0 && !isMultiSelectMode" class="header-action" @click="enterMultiSelect()" :title="t('common.multi_select')">
+        <button v-if="activeTab === 'mov' && !isMultiSelectMode" class="header-action" @click="enterMultiSelect()" :title="t('common.multi_select')">
           <span class="material-symbols-rounded">checklist</span>
         </button>
         <button v-if="isMultiSelectMode" class="header-action" @click="selectAll" :title="t('common.select_all')">
@@ -1016,160 +889,45 @@ onUnmounted(() => {
 
     <div class="tab-bar">
       <button
-        v-for="(tab, i) in tabs"
-        :key="tab.label"
+        v-for="tab in tabs"
+        :key="tab.key"
         class="tab-chip"
-        :class="{ active: activeTab === i }"
-        @click="activeTab = i"
+        :class="{ active: activeTab === tab.key }"
+        @click="activeTab = tab.key"
       >
-        <MovSourceMark v-if="tab.source" :source="tab.source" :size="18" colored />
-        <span v-else class="material-symbols-rounded" :class="{ filled: activeTab === i }" style="font-size: 18px">{{ tab.icon }}</span>
+        <span v-if="tab.source === 'mov'" class="mov-brand-glyph" style="width: 18px; height: 18px" aria-hidden="true" />
+        <MovSourceMark v-else-if="tab.source" :source="tab.source" :size="18" colored />
+        <span v-else class="material-symbols-rounded" :class="{ filled: activeTab === tab.key }" style="font-size: 18px">{{ tab.icon }}</span>
         <span>{{ tab.label }}</span>
       </button>
     </div>
 
-    <!-- 各 tab（含下载）共用的搜索栏：单一实例固定在分类 chips 上方，
-         切换视图只换 placeholder 与绑定的关键词，位置尺寸不变 -->
-      <div class="collapse-row">
-        <div class="collapse-clip">
-          <div class="tab-search">
-            <span class="material-symbols-rounded" style="font-size: 18px">search</span>
-            <input
-              v-model="tabSearchModel"
-              type="search"
-              :placeholder="tabSearchHint"
-              :aria-label="tabSearchHint"
-            />
-            <button
-              v-if="tabSearchModel"
-              class="tab-search-clear"
-              :aria-label="t('common.clear')"
-              @click="tabSearchModel = ''"
-            >
-              <span class="material-symbols-rounded" style="font-size: 18px">close</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-    <!-- tab 内容整体用统一的 fade 过渡（复用 global.scss 的 fade 类），
-         避免 v-if 直切导致整页闪变 -->
-    <Transition name="fade" mode="out-in">
-
-    <!-- Tab: 本地 -->
-    <div v-if="activeTab === 0" key="tab-local" class="playlist-list">
-      <!-- 歌单 / 歌手分类（对齐 Android 本地页分类切换）；
-           排序按钮常驻在同一行右侧，只在歌手视图内以缩放过渡出现 -->
-      <div class="local-category-bar">
+    <div class="search-actions">
+      <div class="tab-search">
+        <span class="material-symbols-rounded" style="font-size: 18px">search</span>
+        <input
+          v-model="tabQuery"
+          type="search"
+          :placeholder="tabSearchHint"
+          :aria-label="tabSearchHint"
+        />
         <button
-          v-for="category in (['playlists', 'artists'] as const)"
-          :key="category"
-          class="local-category-chip"
-          :class="{ active: localCategory === category }"
-          @click="switchLocalCategory(category)"
+          v-if="tabQuery"
+          class="tab-search-clear"
+          :aria-label="t('common.clear')"
+          @click="tabQuery = ''"
         >
-          <span class="material-symbols-rounded" style="font-size: 17px">
-            {{ category === 'playlists' ? 'queue_music' : 'account_circle' }}
-          </span>
-          <span>{{ category === 'playlists' ? t('library.local_category_playlists') : t('library.local_category_artists') }}</span>
+          <span class="material-symbols-rounded" style="font-size: 18px">close</span>
         </button>
-        <Transition name="lib-zoom">
-          <button
-            v-if="localCategory === 'artists'"
-            class="artist-sort-btn"
-            :class="{ active: showLocalArtistSort }"
-            :title="t('library.local_artist_sort')"
-            :aria-label="t('library.local_artist_sort')"
-            @click="showLocalArtistSort = !showLocalArtistSort"
-          >
-            <span class="material-symbols-rounded" style="font-size: 20px">sort</span>
-          </button>
-        </Transition>
       </div>
+      <button v-if="activeTab === 'mov' && !isMultiSelectMode" class="tab-chip active" @click="openCreateDialog">
+        <span class="material-symbols-rounded">add</span>{{ t('library.create_playlist') }}
+      </button>
+    </div>
 
-      <!-- 歌单 / 歌手两个子视图之间交叉淡入，消除整块重建的闪变 -->
-      <Transition name="fade" mode="out-in">
-      <!-- 歌手视图 -->
-      <div v-if="localCategory === 'artists'" key="local-artists" class="local-subview">
-        <!-- 排序 chips 行：展开 / 收起走折叠过渡，按钮本身保持常驻 -->
-        <Transition name="lib-collapse">
-          <div v-if="showLocalArtistSort" class="collapse-row">
-            <div class="collapse-clip">
-              <div class="artist-sort-options">
-                <button
-                  v-for="mode in localArtistSortModes"
-                  :key="mode"
-                  class="artist-sort-option"
-                  :class="{ active: localArtistSort === mode }"
-                  @click="localArtistSort = mode; showLocalArtistSort = false"
-                >
-                  {{ t(`library.local_artist_sort_${mode}`) }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </Transition>
-
-        <!-- 加载 / 空态 / 网格三态与排序重排统一走容器级交叉淡入；
-             歌手数可达数百，TransitionGroup 的 FLIP move 会卡，故用整容器淡入 -->
-        <Transition name="lib-fade" mode="out-in">
-        <div v-if="localArtistsLoading" key="loading" class="empty-tab">
-          <span class="material-symbols-rounded spinning" style="font-size: 32px">progress_activity</span>
-        </div>
-        <div v-else-if="localArtists.length === 0" key="empty" class="empty-tab">
-          <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">account_circle</span></div>
-          <p class="empty-title">{{ t('library.local_artist_empty') }}</p>
-          <p class="empty-desc">{{ t('library.local_artist_hint') }}</p>
-        </div>
-        <div v-else :key="`grid-${localArtistSort}`" class="artist-grid">
-          <div
-            v-for="artist in localArtists"
-            :key="artist.key"
-            class="artist-card"
-            role="button"
-            tabindex="0"
-            @click="openLocalArtist(artist)"
-            @keydown.enter="openLocalArtist(artist)"
-            @keydown.space.prevent="openLocalArtist(artist)"
-          >
-            <div class="artist-cover">
-              <BilibiliCoverImage v-if="artist.coverUrl" :src="artist.coverUrl" loading="lazy" />
-              <span v-else class="material-symbols-rounded filled" style="font-size: 34px">account_circle</span>
-              <button
-                class="artist-play"
-                :title="t('player.play_all')"
-                :aria-label="t('player.play_all')"
-                @click.stop="playLocalArtist(artist)"
-              >
-                <span class="material-symbols-rounded filled" style="font-size: 20px">play_arrow</span>
-              </button>
-            </div>
-            <div class="artist-name">{{ artist.name }}</div>
-            <div class="artist-count">{{ t('player.track_count', { count: artist.tracks.length }) }}</div>
-          </div>
-        </div>
-        </Transition>
-      </div>
-
-      <!-- 歌单视图 -->
-      <div v-else key="local-playlists" class="local-subview">
-      <div class="new-playlist-row" :class="{ disabled: library.isScanning }" @click="selectAndScanLocalMusic">
-        <span class="material-symbols-rounded" :class="{ spinning: library.isScanning }" style="font-size: 20px">
-          {{ library.isScanning ? 'progress_activity' : 'folder_open' }}
-        </span>
-        <div class="new-playlist-copy">
-          <span>{{ library.isScanning ? t('library.scanning') : t('library.scan_local_music') }}</span>
-          <small v-if="library.lastScanDir" class="new-playlist-sub">{{ library.lastScanDir }}</small>
-        </div>
-      </div>
-      <!-- 新建歌单（对齐 Android：+ 新建歌单 行） -->
-      <div class="new-playlist-row" @click="openCreateDialog">
-        <span class="material-symbols-rounded" style="font-size: 20px">add</span>
-        <span>{{ t('library.create_playlist') }}</span>
-      </div>
-      <div class="list-divider" />
-      <p v-if="library.scanError" class="scan-error">{{ t('library.scan_failed') }}</p>
-
+    <Transition name="fade" mode="out-in">
+    <div v-if="activeTab !== 'offline'" :key="activeTab" class="playlist-list">
+      <template v-if="activeTab === 'all' || activeTab === 'mov'">
       <!-- 歌单列表：进入 / 移除走 TransitionGroup；拖拽重排与歌单详情页
            歌曲拖拽同一套指针交互（让路位移 + 单实例落点指示线 + 拖影） -->
       <div ref="playlistListRef" class="lib-list">
@@ -1221,7 +979,7 @@ onUnmounted(() => {
         </div>
         <div class="pl-info">
           <div class="pl-name">{{ displayName(pl) }}</div>
-          <div class="pl-count">{{ t('player.track_count', { count: pl.track_count }) }}</div>
+          <div class="pl-count"><template v-if="activeTab === 'all'">{{ LOCAL_NAMES.includes(pl.name) ? t('library.local_files') : 'Mov.' }} · </template>{{ t('player.track_count', { count: pl.track_count }) }}<template v-if="pl.duration_ms"> · {{ formatTrackDuration(pl.duration_ms) }}</template></div>
         </div>
         <!-- 多选模式下显示排序摇杆（对齐 Android：仅拖此手柄可排序） -->
         <span
@@ -1262,84 +1020,50 @@ onUnmounted(() => {
       </div>
       </Transition>
 
-      <div v-if="playlists.length === 0" class="empty-tab">
-        <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">library_music</span></div>
-        <p class="empty-title">{{ t('library.playlist_empty_title') }}</p>
-        <p class="empty-desc">{{ t('library.playlist_empty_desc') }}</p>
+      </template>
+      <div v-for="item in collections" :key="item.key" class="playlist-item"
+        role="button" tabindex="0" @click="openFavorite(item)" @keydown.enter="openFavorite(item)">
+        <div class="pl-icon" :class="{ 'has-cover': item.coverUrl }">
+          <BilibiliCoverImage v-if="isBilibiliCover(item.coverUrl)" :src="item.coverUrl" class="pl-cover-img">
+            <MovSourceMark source="bilibili" :size="22" colored />
+          </BilibiliCoverImage>
+          <img v-else-if="item.coverUrl && !isLibraryCoverFailed('collection', item.key, item.coverUrl)"
+            :src="toDisplayableLibraryCoverUrl(item.coverUrl)" referrerpolicy="no-referrer" loading="lazy"
+            class="pl-cover-img" alt="" @error="markLibraryCoverFailed('collection', item.key, item.coverUrl)" />
+          <MovSourceMark v-else :source="item.source.startsWith('netease') ? 'netease' : item.source" :size="22" colored />
+        </div>
+        <div class="pl-info">
+          <div class="pl-name">{{ item.name }}</div>
+          <div class="pl-count">
+            {{ favoriteSourceLabel(item.source) }}
+            <template v-if="item.artist || item.creator"> · {{ item.artist || item.creator }}</template>
+            <template v-if="item.trackCount"> · {{ t(item.source === 'bili' ? 'player.video_count' : 'player.track_count', { count: item.trackCount }) }}</template>
+          </div>
+        </div>
       </div>
+      <div v-if="!filteredPlaylists.length && !collections.length" class="empty-tab">
+        <div class="empty-circle"><span class="material-symbols-rounded">library_music</span></div>
+        <p class="empty-title">{{ tabQuery.trim() ? t('library.no_matching_collections') : t('library.playlist_empty_title') }}</p>
+        <p v-if="!tabQuery.trim() && activeTab !== 'mov'" class="empty-desc">{{ t('explore.login_for_playlists') }}</p>
       </div>
-      </Transition>
     </div>
 
-    <!-- Tab: 收藏（同步的收藏歌单） -->
-    <div v-else-if="activeTab === 1" key="tab-favorites" class="playlist-list">
-      <!-- 歌单 / 歌手分类 (对齐 Android 收藏页分类切换) -->
-      <div class="local-category-bar">
-        <button
-          v-for="category in (['playlists', 'artists'] as const)"
-          :key="category"
-          class="local-category-chip"
-          :class="{ active: favoriteCategory === category }"
-          @click="favoriteCategory = category"
-        >
-          <span class="material-symbols-rounded" style="font-size: 17px">
-            {{ category === 'playlists' ? 'queue_music' : 'account_circle' }}
-          </span>
-          <span>{{ category === 'playlists' ? t('library.local_category_playlists') : t('library.local_category_artists') }}</span>
-        </button>
-      </div>
-
-      <Transition name="fade" mode="out-in">
-      <TransitionGroup
-        v-if="filteredFavoritePlaylists.length > 0"
-        :key="'fav-' + favoriteCategory"
-        tag="div"
-        name="lib-list"
-        class="lib-list"
-      >
-        <div
-          v-for="fpl in filteredFavoritePlaylists"
-          :key="'fav-' + fpl.id"
-          class="playlist-item"
-          role="button"
-          tabindex="0"
-          @click="openFavorite(fpl)"
-          @keydown.enter="openFavorite(fpl)"
-        >
-          <div class="pl-icon has-cover" v-if="fpl.coverUrl && !isLibraryCoverFailed('favorite', fpl.id, fpl.coverUrl)">
-            <img
-              :src="toDisplayableLibraryCoverUrl(fpl.coverUrl)"
-              referrerpolicy="no-referrer"
-              class="pl-cover-img"
-              @error="markLibraryCoverFailed('favorite', fpl.id, fpl.coverUrl)"
-            />
-          </div>
-          <div class="pl-icon" v-else>
-            <span class="material-symbols-rounded filled" style="font-size: 22px">
-              {{ favoriteCategory === 'artists' ? 'account_circle' : 'bookmark' }}
-            </span>
-          </div>
-          <div class="pl-info">
-            <div class="pl-name">{{ fpl.name }}</div>
-            <div class="pl-count">{{ t('player.track_count', { count: fpl.trackCount }) }} · {{ favoriteSourceLabel(fpl.source) }}</div>
-          </div>
-          <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
+    <div v-else key="offline" class="playlist-list">
+      <div class="scan-row" :class="{ disabled: library.isScanning }" @click="selectAndScanLocalMusic">
+        <span class="material-symbols-rounded" :class="{ spinning: library.isScanning }" style="font-size: 20px">
+          {{ library.isScanning ? 'progress_activity' : 'folder_open' }}
+        </span>
+        <div class="scan-copy">
+          <span>{{ library.isScanning ? t('library.scanning') : t('library.scan_local_music') }}</span>
+          <small v-if="library.lastScanDir" class="scan-sub">{{ library.lastScanDir }}</small>
         </div>
-      </TransitionGroup>
-      <div v-else class="empty-tab" :key="'fav-empty-' + favoriteCategory">
-        <div class="empty-circle">
-          <span class="material-symbols-rounded" style="font-size: 40px">
-            {{ favoriteCategory === 'artists' ? 'account_circle' : 'bookmark' }}
-          </span>
-        </div>
-        <p class="empty-title">{{ t('explore.no_playlists') }}</p>
-        <p class="empty-desc">{{ t('explore.login_for_playlists') }}</p>
       </div>
-      </Transition>
-    </div>
-
-    <!-- Tab: 下载 -->
-    <div v-else-if="activeTab === 2" key="tab-downloads" class="playlist-list">
+      <p v-if="library.scanError" class="scan-error">{{ t('library.scan_failed') }}</p>
+      <button v-for="list in importedLists" :key="list.id" class="subsection-label"
+        @click="router.push({ name: 'local-playlist', params: { id: list.id } })">
+        {{ list.name }} · {{ t('library.manage_imports') }}
+        <span class="material-symbols-rounded">chevron_right</span>
+      </button>
       <!-- 进行中分组：过滤后为空时整组折叠隐藏，避免下方列表位置跳变 -->
       <Transition name="lib-collapse">
       <div v-if="filteredActiveDownloads.length > 0" class="collapse-row">
@@ -1385,215 +1109,35 @@ onUnmounted(() => {
           </button>
         </div>
         </TransitionGroup>
-        <div v-if="downloadStore.downloads.length > 0" class="subsection-label" style="margin-top: 10px;">
-          <span class="material-symbols-rounded" style="font-size: 18px">download_done</span>
-          <span>{{ t('download.downloaded_items') }}</span>
-        </div>
       </div>
       </div>
       </Transition>
 
-      <template v-if="downloadStore.downloads.length > 0">
-        <TransitionGroup tag="div" name="lib-list" class="lib-list">
-        <div
-          v-for="dl in filteredDownloads"
-          :key="'dl-' + dl.id"
-          class="playlist-item"
-          @click="playDownloadedTrack(dl)"
-          @contextmenu.prevent.stop="openDlRowContextMenu($event, dl)"
-        >
-          <div class="pl-icon has-cover" v-if="dl.coverUrl && !isLibraryCoverFailed('download', dl.id, dl.coverUrl)">
-            <img
-              :src="toDisplayableLibraryCoverUrl(dl.coverUrl)"
-              referrerpolicy="no-referrer"
-              class="pl-cover-img"
-              @error="markLibraryCoverFailed('download', dl.id, dl.coverUrl)"
-            />
-          </div>
-          <div class="pl-icon" v-else>
-            <span class="material-symbols-rounded filled" style="font-size: 22px">music_note</span>
-          </div>
-          <div class="pl-info">
-            <div class="pl-name">{{ dl.title }}</div>
-            <div class="pl-count">{{ dl.artist }} · {{ formatFileSize(dl.fileSize) }} · {{ platformLabel(dl.source) }}</div>
-          </div>
-          <button class="pl-more" @click.stop="openDlContextMenu($event, dl)">
-            <span class="material-symbols-rounded" style="font-size: 20px">more_vert</span>
-          </button>
+      <div v-for="{ track, download } in offline" :key="track.audioUrl" class="playlist-item"
+        v-bind="trackRowBindings(() => player.playAll(offline.map(row => row.track), track.id, track.playlistKey))"
+        @contextmenu.prevent.stop="download && openDlRowContextMenu($event, download)">
+        <div class="pl-icon has-cover" v-if="track.coverUrl && !isLibraryCoverFailed('offline', track.id, track.coverUrl)">
+          <img :src="toDisplayableLibraryCoverUrl(track.coverUrl)" referrerpolicy="no-referrer" loading="lazy"
+            class="pl-cover-img" alt="" @error="markLibraryCoverFailed('offline', track.id, track.coverUrl)" />
         </div>
-        </TransitionGroup>
-      </template>
-      <div v-else-if="downloadStore.activeDownloads.length === 0" class="empty-tab">
-        <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">download</span></div>
-        <p class="empty-title">{{ t('library.downloads_empty_title') }}</p>
-        <p class="empty-desc">{{ t('library.downloads_empty_desc') }}</p>
-      </div>
-    </div>
-
-    <!-- Tab: 网易云-歌单 -->
-    <div v-else-if="activeTab === 3" key="tab-netease" class="playlist-list">
-      <!-- 歌单 / 专辑 分类（对齐 Android 网易云板块内部分类） -->
-      <div class="local-category-bar">
-        <button
-          v-for="category in (['playlists', 'albums'] as const)"
-          :key="category"
-          class="local-category-chip"
-          :class="{ active: neteaseCategory === category }"
-          @click="neteaseCategory = category"
-        >
-          <span class="material-symbols-rounded" style="font-size: 17px">
-            {{ category === 'playlists' ? 'queue_music' : 'album' }}
-          </span>
-          <span>{{ category === 'playlists' ? t('library.tab_netease_playlists_short') : t('library.tab_netease_albums_short') }}</span>
+        <div class="pl-icon" v-else><span class="material-symbols-rounded filled">music_note</span></div>
+        <div class="pl-info">
+          <div class="pl-name">{{ track.title }}</div>
+          <div class="pl-count">
+            {{ track.artist }} · {{ formatTrackDuration(track.durationMs) }} ·
+            {{ download ? platformLabel(download.source) + ' · ' + formatFileSize(download.fileSize) : t('library.local_files') }}
+          </div>
+        </div>
+        <button v-if="download" class="pl-more" @click.stop="openDlContextMenu($event, download)">
+          <span class="material-symbols-rounded">more_vert</span>
+        </button>
+        <button v-else class="pl-more" :title="t('download.open_folder')" @click.stop="revealDownloadFile({ filePath: track.audioUrl })">
+          <span class="material-symbols-rounded">folder_open</span>
         </button>
       </div>
-
-      <!-- 歌单 / 专辑分类切换同样走交叉淡入，与本地页保持一致 -->
-      <Transition name="fade" mode="out-in">
-      <div v-if="neteaseCategory === 'albums'" key="ne-albums" class="local-subview">
-        <TransitionGroup v-if="recommend.userAlbums.length > 0" tag="div" name="lib-list" class="lib-list">
-          <div
-            v-for="album in filteredNeteaseAlbums"
-            :key="album.id"
-            class="playlist-item"
-            @click="router.push({ name: 'netease-album', params: { id: album.id } })"
-          >
-            <div class="pl-icon" :class="{ 'has-cover': album.coverUrl && !isLibraryCoverFailed('netease-album', album.id, album.coverUrl) }">
-              <img
-                v-if="album.coverUrl && !isLibraryCoverFailed('netease-album', album.id, album.coverUrl)"
-                :src="toDisplayableLibraryCoverUrl(album.coverUrl)"
-                class="pl-cover-img"
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                @error="markLibraryCoverFailed('netease-album', album.id, album.coverUrl)"
-              />
-              <span v-else class="material-symbols-rounded filled" style="font-size: 22px">album</span>
-            </div>
-            <div class="pl-info">
-              <div class="pl-name">{{ album.name }}</div>
-              <div class="pl-count">{{ album.artist }} · {{ t('player.track_count', { count: album.trackCount }) }}</div>
-            </div>
-            <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
-          </div>
-        </TransitionGroup>
-        <div v-else class="empty-tab">
-          <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">album</span></div>
-          <p class="empty-title">{{ t('library.empty_title', { type: t('library.albums') }) }}</p>
-          <p class="empty-desc">{{ t('library.empty_desc') }}</p>
-        </div>
-      </div>
-
-      <div v-else key="ne-playlists" class="local-subview">
-      <TransitionGroup v-if="neteasePlaylists.length > 0" tag="div" name="lib-list" class="lib-list">
-        <div
-          v-for="npl in filteredNeteasePlaylists"
-          :key="'ne-' + npl.id"
-          class="playlist-item"
-          @click="router.push({ name: 'netease-playlist', params: { id: npl.id } })"
-        >
-          <div class="pl-icon netease">
-            <img
-              v-if="npl.coverUrl && !isLibraryCoverFailed('netease-playlist', npl.id, npl.coverUrl)"
-              :src="toDisplayableLibraryCoverUrl(npl.coverUrl)"
-              referrerpolicy="no-referrer"
-              class="pl-cover-img"
-              @error="markLibraryCoverFailed('netease-playlist', npl.id, npl.coverUrl)"
-            />
-            <MovSourceMark v-else source="netease" :size="22" colored />
-          </div>
-          <div class="pl-info">
-            <div class="pl-name">{{ npl.name }}</div>
-            <div class="pl-count">{{ t('library.track_count', { count: npl.trackCount || 0 }) }}</div>
-          </div>
-          <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
-        </div>
-      </TransitionGroup>
-      <div v-else class="empty-tab">
-        <div class="empty-circle platform-empty netease"><MovSourceMark source="netease" :size="40" colored /></div>
-        <p class="empty-title">{{ t('explore.no_playlists') }}</p>
-        <p class="empty-desc">{{ t('explore.login_for_playlists') }}</p>
-      </div>
-      </div>
-      </Transition>
-    </div>
-
-    <!-- Tab: Bili 收藏夹 -->
-    <div v-else-if="activeTab === 4" key="tab-bilibili" class="playlist-list">
-      <template v-if="biliPlaylists.length > 0">
-        <div class="platform-summary bilibili">
-          <MovSourceMark source="bilibili" :size="26" colored />
-          <div>
-            <div class="platform-title">{{ t('library.bilibili_favorites') }}</div>
-            <div class="platform-desc">{{ t('player.video_count', { count: biliPlaylists.reduce((sum, p) => sum + (p.trackCount || 0), 0) }) }}</div>
-          </div>
-        </div>
-        <TransitionGroup tag="div" name="lib-list" class="lib-list">
-        <div
-          v-for="bpl in filteredBiliPlaylists"
-          :key="'bili-' + bpl.id"
-          class="playlist-item"
-          @click="router.push({ name: 'bili-playlist', params: { mediaId: bpl.id } })"
-        >
-          <div class="pl-icon bilibili" :class="{ 'has-cover': bpl.coverUrl }">
-            <BilibiliCoverImage v-if="bpl.coverUrl" :src="bpl.coverUrl" class="pl-cover-img">
-              <MovSourceMark source="bilibili" :size="22" colored />
-            </BilibiliCoverImage>
-            <MovSourceMark v-else source="bilibili" :size="22" colored />
-          </div>
-          <div class="pl-info">
-            <div class="pl-name">{{ bpl.name }}</div>
-            <div class="pl-count">{{ t('player.video_count', { count: bpl.trackCount || 0 }) }}</div>
-          </div>
-          <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
-        </div>
-        </TransitionGroup>
-      </template>
-      <div v-else class="empty-tab">
-        <div class="empty-circle platform-empty bilibili"><MovSourceMark source="bilibili" :size="40" colored /></div>
-        <p class="empty-title">{{ t('library.bilibili_favorites') }}</p>
-        <p class="empty-desc">{{ auth.bilibili.loggedIn ? t('explore.no_playlists') : t('explore.login_for_playlists') }}</p>
-      </div>
-    </div>
-
-    <!-- Tab: YouTube Music 歌单 -->
-    <div v-else-if="activeTab === 5" key="tab-youtube" class="playlist-list">
-      <template v-if="youtubePlaylists.length > 0">
-        <div class="platform-summary youtube">
-          <MovSourceMark source="youtube" :size="26" colored />
-          <div>
-            <div class="platform-title">YouTube Music</div>
-            <div class="platform-desc">{{ t('player.track_count', { count: youtubePlaylists.length }) }}</div>
-          </div>
-        </div>
-        <TransitionGroup tag="div" name="lib-list" class="lib-list">
-        <div
-          v-for="ypl in filteredYoutubePlaylists"
-          :key="'yt-' + ypl.id"
-          class="playlist-item"
-          @click="router.push({ name: 'youtube-playlist', params: { browseId: ypl.id } })"
-        >
-          <div class="pl-icon youtube" :class="{ 'has-cover': ypl.coverUrl && !isLibraryCoverFailed('youtube', ypl.id, ypl.coverUrl) }">
-            <img
-              v-if="ypl.coverUrl && !isLibraryCoverFailed('youtube', ypl.id, ypl.coverUrl)"
-              :src="toDisplayableLibraryCoverUrl(ypl.coverUrl)"
-              referrerpolicy="no-referrer"
-              class="pl-cover-img"
-              @error="markLibraryCoverFailed('youtube', ypl.id, ypl.coverUrl)"
-            />
-            <MovSourceMark v-else source="youtube" :size="22" colored />
-          </div>
-          <div class="pl-info">
-            <div class="pl-name">{{ ypl.name }}</div>
-            <div class="pl-count">{{ ypl.description || 'YouTube Music' }}</div>
-          </div>
-          <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
-        </div>
-        </TransitionGroup>
-      </template>
-      <div v-else class="empty-tab">
-        <div class="empty-circle platform-empty youtube"><MovSourceMark source="youtube" :size="40" colored /></div>
-        <p class="empty-title">YouTube Music</p>
-        <p class="empty-desc">{{ auth.youtube.loggedIn ? t('explore.no_playlists') : t('explore.login_for_playlists') }}</p>
+      <div v-if="!offline.length && !filteredActiveDownloads.length" class="empty-tab">
+        <div class="empty-circle"><span class="material-symbols-rounded">download</span></div>
+        <p class="empty-title">{{ tabQuery.trim() ? t('library.no_matching_offline') : t('library.offline_hint') }}</p>
       </div>
     </div>
     </Transition>
@@ -1722,7 +1266,7 @@ onUnmounted(() => {
 /* M3 Filter Chips */
 .tab-bar {
   display: flex;
-  flex-wrap: wrap;
+  overflow-x: auto;
   gap: 8px;
   margin-bottom: 20px;
 }
@@ -1753,8 +1297,8 @@ onUnmounted(() => {
   }
 }
 
-/* 新建歌单行（对齐 Android） */
-.new-playlist-row {
+/* 导入本地文件 */
+.scan-row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1775,14 +1319,14 @@ onUnmounted(() => {
   }
 }
 
-.new-playlist-copy {
+.scan-copy {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.new-playlist-sub {
+.scan-sub {
   max-width: 100%;
   font-size: 11px;
   line-height: 1.2;
@@ -1805,13 +1349,6 @@ onUnmounted(() => {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
-}
-
-.list-divider {
-  height: 1px;
-  background: var(--md-outline-variant);
-  opacity: 0.3;
-  margin: 4px 12px;
 }
 
 /* 播放列表 */
@@ -2086,24 +1623,11 @@ onUnmounted(() => {
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
-/* 音乐库头部操作按钮容器 */
+/* 媒体库头部操作按钮容器 */
 .header-actions {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.new-playlist {
-  margin-bottom: 4px;
-
-  .pl-name {
-    color: var(--md-primary);
-    font-weight: 600;
-  }
-}
-
-.system-playlist {
-  .pl-name { font-weight: 600; }
 }
 
 .pl-icon {
@@ -2160,98 +1684,6 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
-}
-
-.pl-icon.netease {
-  background: #e74c3c20;
-  overflow: hidden;
-}
-
-.pl-icon.bilibili {
-  background: #00a1d620;
-  overflow: hidden;
-}
-
-.pl-icon.youtube {
-  background: #ff003320;
-  overflow: hidden;
-}
-
-
-.platform-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  margin-bottom: 8px;
-  border-radius: 20px;
-  border: 1px solid var(--md-outline-variant);
-  background:
-    radial-gradient(circle at 12% 20%, color-mix(in srgb, var(--platform-color) 22%, transparent), transparent 34%),
-    var(--md-surface-container);
-
-  &.bilibili { --platform-color: #00a1d6; }
-  &.youtube { --platform-color: #ff0033; }
-}
-
-.platform-icon-mask {
-  display: block;
-  width: 26px;
-  height: 26px;
-  background: var(--platform-color, var(--md-primary));
-  mask-size: contain;
-  mask-repeat: no-repeat;
-  mask-position: center;
-  flex-shrink: 0;
-}
-
-.platform-title {
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.platform-desc {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--md-on-surface-variant);
-}
-
-.empty-circle.platform-empty {
-  opacity: 0.85;
-
-  &.bilibili { --platform-color: #00a1d6; }
-  &.youtube { --platform-color: #ff0033; }
-
-  .platform-icon-mask {
-    width: 40px;
-    height: 40px;
-  }
-}
-
-
-/* 分组分割线 */
-.section-divider {
-  display: flex;
-  align-items: center;
-  padding: 16px 12px 8px;
-  gap: 10px;
-}
-
-.divider-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--md-on-surface-variant);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  white-space: nowrap;
-}
-
-.section-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--md-outline-variant);
-  opacity: 0.4;
 }
 
 .pl-more {
@@ -2359,163 +1791,21 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 
-// 本地库：歌单 / 歌手 分类
-.local-category-bar {
+.search-actions {
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.local-category-chip {
-  display: inline-flex;
+  gap: 12px;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border-radius: var(--radius-full);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--md-on-surface-variant);
-  border: 1px solid var(--md-outline-variant, rgba(255, 255, 255, 0.12));
-  transition:
-    background var(--duration-short) var(--easing-standard, ease),
-    color var(--duration-short) var(--easing-standard, ease),
-    border-color var(--duration-short) var(--easing-standard, ease);
-
-  &:hover { background: var(--md-surface-container-high); }
-
-  &.active {
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
-    border-color: transparent;
-  }
+  margin-bottom: 14px;
 }
-
-// 排序按钮常驻在分类 chips 行右侧，仅在歌手视图内出现
-.artist-sort-btn {
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  margin-left: auto;
-  border-radius: var(--radius-full);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-variant);
-  transition: background var(--duration-short), color var(--duration-short);
-
-  &:hover { background: var(--md-surface-container-high); }
-
-  // 排序 chips 展开时按钮保持高亮，而不是消失
-  &.active {
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
-  }
-}
-
-.artist-sort-options {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
-}
-
-.artist-sort-option {
-  padding: 6px 14px;
-  border-radius: var(--radius-full);
-  font-size: 12px;
-  color: var(--md-on-surface-variant);
-  background: var(--md-surface-container-high);
-  transition: background var(--duration-short), color var(--duration-short);
-
-  &:hover { background: var(--md-surface-container-highest); }
-  &.active { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
-}
-
-.artist-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-  gap: 16px 14px;
-  padding-bottom: 12px;
-}
-
-.artist-card {
-  cursor: pointer;
-  min-width: 0;
-  border-radius: var(--radius-lg, 16px);
-  outline: none;
-
-  &:focus-visible { box-shadow: 0 0 0 2px var(--md-primary); }
-  &:hover .artist-play { opacity: 1; transform: translateY(0) scale(1); }
-  &:hover .artist-cover { transform: translateY(-2px); }
-}
-
-.artist-cover {
-  position: relative;
-  aspect-ratio: 1;
-  border-radius: var(--radius-full);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--md-surface-container-high);
-  color: var(--md-on-surface-variant);
-  // 只动 transform，避免触发布局
-  transition: transform 200ms var(--easing-emphasized, cubic-bezier(0.2, 0, 0, 1));
-
-  :deep(img) { width: 100%; height: 100%; object-fit: cover; }
-}
-
-.artist-play {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-full);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  opacity: 0;
-  transform: translateY(6px) scale(0.9);
-  transition:
-    opacity 160ms var(--easing-standard, ease),
-    transform 200ms var(--easing-emphasized, cubic-bezier(0.2, 0, 0, 1));
-
-  &:focus-visible { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.artist-name {
-  margin-top: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artist-count {
-  font-size: 11px;
-  text-align: center;
-  color: var(--md-on-surface-variant);
-  opacity: 0.7;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .artist-cover,
-  .artist-play { transition: none; }
-}
-
 /* 各 tab 搜索栏 */
 .tab-search {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 40px;
   padding: 0 14px;
-  margin-bottom: 14px;
   border-radius: var(--radius-full);
   background: var(--md-surface-container-high);
   color: var(--md-on-surface-variant);
@@ -2581,13 +1871,6 @@ onUnmounted(() => {
   .collapse-clip > * { transform: translateY(-6px); }
 }
 
-// 容器级交叉淡入：用于大网格重排与整块内容的状态切换
-.lib-fade-enter-active { transition: opacity 200ms var(--ease-decelerate); }
-.lib-fade-leave-active { transition: opacity 120ms var(--ease-accelerate); }
-.lib-fade-enter-from,
-.lib-fade-leave-to { opacity: 0; }
-
-// 多选底部操作栏：上滑淡入 / 下滑淡出
 .lib-bar-enter-active,
 .lib-bar-leave-active {
   transition:
@@ -2597,21 +1880,6 @@ onUnmounted(() => {
 .lib-bar-enter-from,
 .lib-bar-leave-to { opacity: 0; transform: translateY(12px); }
 
-// 小控件出现 / 消失：淡入 + 缩放（排序按钮）
-.lib-zoom-enter-active {
-  transition:
-    opacity 200ms var(--ease-decelerate),
-    transform 200ms var(--ease-decelerate);
-}
-.lib-zoom-leave-active {
-  transition:
-    opacity 120ms var(--ease-accelerate),
-    transform 120ms var(--ease-accelerate);
-}
-.lib-zoom-enter-from,
-.lib-zoom-leave-to { opacity: 0; transform: scale(0.8); }
-
-// 列表行：进入淡入、移除时脱离文档流让兄弟行平滑补位、重排走 FLIP move
 .lib-list {
   position: relative;
   display: flex;
@@ -2641,12 +1909,8 @@ onUnmounted(() => {
   .lib-collapse-enter-active,
   .lib-collapse-leave-active,
   .lib-collapse-enter-active .collapse-clip > *,
-  .lib-fade-enter-active,
-  .lib-fade-leave-active,
   .lib-bar-enter-active,
   .lib-bar-leave-active,
-  .lib-zoom-enter-active,
-  .lib-zoom-leave-active,
   .lib-list-enter-active,
   .lib-list-leave-active,
   .lib-list-move,

@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn audio_scoped_sidecars_override_legacy_stem_sidecars() {
         let dir = std::env::temp_dir().join(format!(
-            "neri-lyrics-sidecar-scope-{}",
+            "mov-lyrics-sidecar-scope-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

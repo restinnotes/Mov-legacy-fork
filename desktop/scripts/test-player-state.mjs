@@ -1,22 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import { buildPersistedPlaybackQueue, restorePersistedPlaybackQueue } from '../src/modules/playback/playerState.ts'
 
-const sourceUrl = new URL('../src/modules/playback/playerState.ts', import.meta.url)
-const source = await readFile(sourceUrl, 'utf8')
-const transpiled = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.ES2022,
-    target: ts.ScriptTarget.ES2022,
-  },
-  fileName: pathToFileURL(sourceUrl.pathname).href,
-})
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled.outputText).toString('base64')}`
-const {
-  buildPersistedPlaybackQueue,
-  restorePersistedPlaybackQueue,
-} = await import(moduleUrl)
 
 const first = { id: 'netease:1', playlistKey: 'playlist:first', audioUrl: '' }
 const current = { id: 'netease:1', playlistKey: 'playlist:current', audioUrl: '' }

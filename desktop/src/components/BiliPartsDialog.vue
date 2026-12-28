@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useDownloadStore } from '@/stores/download'
 import {
+  buildBiliPartTracks,
   fetchBiliVideoPagesDetailed,
   extractTrackBvid,
   extractTrackCid,
@@ -18,6 +20,7 @@ const props = defineProps<{
   open: boolean
   video: any | null
   initialSelectAll?: boolean
+  downloadOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +32,7 @@ const emit = defineEmits<{
 
 const classical = useClassicalCatalogStore()
 const player = usePlayerStore()
+const downloads = useDownloadStore()
 
 type LoadState = 'idle' | 'loading' | 'ok' | 'empty' | 'error'
 
@@ -41,6 +45,7 @@ const query = ref('')
 const titleExpanded = ref(false)
 const listRef = ref<HTMLElement | null>(null)
 let fetchToken = 0
+onBeforeUnmount(() => { fetchToken++ })
 
 const activeBvid = computed(() => {
   if (!props.video) return ''
@@ -101,6 +106,11 @@ async function loadPages() {
 
   pages.value = result.pages
   loadState.value = 'ok'
+  if (props.downloadOnly && result.pages.length === 1) {
+    void downloads.downloadTrack(reviewTracks.value[0])
+    close()
+    return
+  }
   if (props.initialSelectAll) {
     selectionMode.value = true
     selectedPages.value = new Set(result.pages.map(p => p.page))
@@ -121,7 +131,7 @@ watch(
       titleExpanded.value = false
       return
     }
-    selectionMode.value = Boolean(props.initialSelectAll)
+    selectionMode.value = Boolean(props.initialSelectAll || props.downloadOnly)
     query.value = ''
     titleExpanded.value = false
     void loadPages()
@@ -150,13 +160,16 @@ const allRows = computed<PartRow[]>(() => {
   })
 })
 
+const reviewTracks = computed(() => props.video ? buildBiliPartTracks(activeBvid.value, {
+  ...props.video, coverUrl: props.video.coverUrl || props.video.cover_url || props.video.cover || '',
+}, pages.value) : [])
 const visibleRows = computed<PartRow[]>(() => {
   const q = query.value.trim()
   if (!q) return allRows.value
   const lower = q.toLowerCase()
-  return allRows.value.filter(r =>
+  return allRows.value.filter((r,i) =>
     r.searchText.toLowerCase().includes(lower) ||
-    classical.matchesText(q, [r.rawTitle, videoTitle.value, `P${r.pageNumber}`]),
+    classical.matchesQuery(q, reviewTracks.value[i], [r.rawTitle, videoTitle.value, `P${r.pageNumber}`]),
   )
 })
 
@@ -230,6 +243,14 @@ function onAddToPlaylistClick() {
   emit('update:open', false)
 }
 
+function downloadSelected() {
+  // Build from the full list first so a single selection keeps its part title.
+  const tracks = reviewTracks.value.filter((_, i) => selectedPages.value.has(pages.value[i].page))
+  if (!tracks.length) return
+  downloads.downloadTracks(tracks)
+  close()
+}
+
 function locateCurrentPart() {
   if (currentCid.value === null) return
   query.value = ''
@@ -240,6 +261,7 @@ function locateCurrentPart() {
 }
 
 function close() {
+  fetchToken++
   emit('update:open', false)
 }
 </script>
@@ -269,7 +291,7 @@ function close() {
               <span class="bpd-count" :class="{ error: loadState === 'error' }">{{ statusText }}</span>
             </div>
             <button
-              v-if="loadState === 'ok' && pages.length > 0"
+              v-if="!downloadOnly && loadState === 'ok' && pages.length > 0"
               type="button"
               class="bpd-mode-btn"
               :class="{ active: selectionMode }"
@@ -376,6 +398,17 @@ function close() {
               </button>
               <div class="bpd-footer-spacer" />
               <button
+                type="button"
+                class="bpd-btn"
+                :class="{ 'bpd-btn--primary': downloadOnly }"
+                :disabled="selectedPages.size === 0"
+                @click="downloadSelected"
+              >
+                <MovIcon name="download" :size="15" />
+                <span>{{ selectedPages.size ? `下载 · ${selectedPages.size}` : '下载' }}</span>
+              </button>
+              <button
+                v-if="!downloadOnly"
                 type="button"
                 class="bpd-btn bpd-btn--primary"
                 :disabled="selectedPages.size === 0"

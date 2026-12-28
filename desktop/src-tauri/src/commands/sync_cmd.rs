@@ -16,9 +16,10 @@ const GITHUB_CONFIG_KEY: &str = "githubSync";
 const WEBDAV_CONFIG_KEY: &str = "webdavSync";
 const SYNC_PREFERENCES_KEY: &str = "syncPreferences";
 const SYNC_STORE: &str = "sync-config.json";
-const MOV_CLOUD_SYNC_URL: &str = "https://sync.restinnotes.me";
+use crate::sync::mov::{self, Vault, ORIGIN as MOV_CLOUD_SYNC_URL};
 const MOV_CLOUD_USER_AGENT: &str = "Mov-Sync/1.0 (Desktop)";
-const CONFIG_FILE_KIND: &str = "moe.ouom.neriplayer.config";
+const CONFIG_FILE_KIND: &str = "mov.desktop.config";
+const LEGACY_CONFIG_FILE_KIND: &str = "moe.ouom.neriplayer.config";
 const CONFIG_FILE_VERSION: u32 = 1;
 
 fn config_default_true() -> bool { true }
@@ -267,11 +268,13 @@ fn load_webdav_config(app: &AppHandle) -> WebDavSyncConfig {
         .and_then(|s| s.get(WEBDAV_CONFIG_KEY))
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
+    let migrated = mov::canonical(&config.server_url) != config.server_url;
+    if migrated { config.server_url = MOV_CLOUD_SYNC_URL.into(); }
     let legacy_password = std::mem::take(&mut config.password);
 
     if let Some(password) = security::get_secret(security::WEBDAV_PASSWORD_KEY) {
         config.password = password;
-        if !legacy_password.is_empty() {
+        if migrated || !legacy_password.is_empty() {
             save_webdav_config(app, &config);
         }
         return config;
@@ -607,6 +610,81 @@ pub async fn disconnect_github_sync(app: AppHandle) -> AppResult<()> {
     Ok(())
 }
 
+
+fn cloud_pref(account: &str, field: &str) -> String {
+    format!("mov.{field}.{}", account.to_ascii_lowercase())
+}
+fn cloud_value(app: &AppHandle, account: &str, field: &str) -> Value {
+    app.store(SYNC_STORE).ok().and_then(|s| s.get(cloud_pref(account, field))).unwrap_or_default()
+}
+fn set_cloud_value(app: &AppHandle, account: &str, field: &str, value: Value) -> AppResult<()> {
+    let store = app.store(SYNC_STORE).map_err(|e| AppError::Other(e.to_string()))?;
+    store.set(cloud_pref(account, field), value);
+    store.save().map_err(|e| AppError::Other(e.to_string()))
+}
+
+async fn cloud_key_id(
+    app: &AppHandle, client: &reqwest::Client, config: &WebDavSyncConfig,
+) -> AppResult<Option<String>> {
+    let body: Value = client.get(format!("{MOV_CLOUD_SYNC_URL}/v1/auth/me"))
+        .basic_auth(&config.username, Some(&config.password))
+        .timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?.json().await?;
+    let id = match body.get("keyId") {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if id.len() == 64 => Some(id.clone()),
+        _ => return Err(AppError::Api("请检查 Mov. 服务版本".into())),
+    };
+    let known = cloud_value(app, &config.username, "keyId");
+    if !known.is_null() && known.as_str() != id.as_deref() {
+        return Err(AppError::Crypto("云端密钥状态异常，已暂停同步".into()));
+    }
+    if id.is_some() && known.is_null() {
+        set_cloud_value(app, &config.username, "keyId", serde_json::json!(id))?;
+    }
+    Ok(id)
+}
+
+fn require_cloud(config: &WebDavSyncConfig, account: &str) -> AppResult<()> {
+    if !mov::official(&config.server_url) || config.username != account || config.password.is_empty() {
+        return Err(AppError::Other("请先登录 Mov. 账号".into()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mov_cloud_key(
+    app: AppHandle, state: State<'_, AppState>, account: String, code: String, create: bool,
+) -> AppResult<()> {
+    let config = load_webdav_config(&app);
+    require_cloud(&config, &account)?;
+    let vault = Vault::parse(&account, &code)?;
+    let remote = cloud_key_id(&app, &state.http(), &config).await?;
+    if let Some(id) = remote {
+        if create || id != vault.fingerprint() { return Err(AppError::Crypto(mov::LOCKED.into())); }
+    } else if !create {
+        return Err(AppError::Crypto("该账号尚未开启端到端加密".into()));
+    }
+    require_cloud(&load_webdav_config(&app), &account)?;
+    vault.save()
+}
+
+#[tauri::command]
+pub async fn mov_handoff_choice(app: AppHandle, account: String, enabled: bool) -> AppResult<()> {
+    require_cloud(&load_webdav_config(&app), &account)?;
+    set_cloud_value(&app, &account, "handoff", enabled.into())
+}
+
+fn vault_status(app: &AppHandle, config: &WebDavSyncConfig) -> &'static str {
+    if !mov::official(&config.server_url) { return "off" }
+    let known = cloud_value(app, &config.username, "keyId");
+    match Vault::load(&config.username) {
+        Ok(Some(vault)) if known == vault.fingerprint() => "on",
+        Ok(Some(_)) if known.is_null() => "pending",
+        Ok(None) if known.is_null() => "off",
+        _ => "locked"
+    }
+}
+
 /// 获取 WebDAV 同步配置
 #[tauri::command]
 pub async fn get_webdav_sync_config(app: AppHandle) -> AppResult<Value> {
@@ -614,6 +692,8 @@ pub async fn get_webdav_sync_config(app: AppHandle) -> AppResult<Value> {
     let preferences = load_sync_preferences(&app);
     Ok(serde_json::json!({
         "configured": !config.server_url.is_empty(),
+        "vault": vault_status(&app, &config),
+        "handoff": mov::official(&config.server_url) && cloud_value(&app, &config.username, "handoff") == true,
         "serverUrl": config.server_url,
         "username": config.username,
         "basePath": config.base_path,
@@ -623,7 +703,7 @@ pub async fn get_webdav_sync_config(app: AppHandle) -> AppResult<Value> {
     }))
 }
 
-/// Mov. 官方云同步账号注册/登录（sync.restinnotes.me，无需手动配置 WebDAV）
+/// Mov. 官方云同步账号注册/登录（无需手动配置 WebDAV）
 #[tauri::command]
 pub async fn mov_cloud_auth(
     app: AppHandle,
@@ -631,24 +711,25 @@ pub async fn mov_cloud_auth(
     mode: String,
     username: String,
     password: String,
+    handoff: Option<bool>,
+    recovery_code: Option<String>,
 ) -> AppResult<Value> {
     let endpoint = if mode.eq_ignore_ascii_case("register") {
         "/v1/auth/register"
     } else {
         "/v1/auth/login"
     };
-    let hostname = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Desktop".into());
     let payload = serde_json::json!({
         "username": username.trim(),
         "password": password,
-        "deviceName": format!("Mov. Desktop ({hostname})"),
+        "deviceName": "Mov. Desktop",
+        "platform": "desktop",
     });
 
     let resp = state
         .http()
         .post(format!("{MOV_CLOUD_SYNC_URL}{endpoint}"))
+        .timeout(std::time::Duration::from_secs(12))
         .header(reqwest::header::USER_AGENT, MOV_CLOUD_USER_AGENT)
         .json(&payload)
         .send()
@@ -680,16 +761,18 @@ pub async fn mov_cloud_auth(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Api("服务器未返回同步令牌".into()))?
         .to_string();
-    let server_url = body["serverUrl"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(MOV_CLOUD_SYNC_URL)
-        .to_string();
-    let base_path = body["basePath"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("dav")
-        .to_string();
+    let server_url = MOV_CLOUD_SYNC_URL.to_owned();
+    let base_path = "dav".to_owned();
+    if !body.get("keyId").is_some_and(|v| v.is_null() || v.is_string()) {
+        return Err(AppError::Api("请检查 Mov. 服务版本".into()));
+    }
+    set_cloud_value(&app, &account, "keyId", body["keyId"].clone())?;
+    set_cloud_value(&app, &account, "handoff", handoff.unwrap_or(false).into())?;
+    if endpoint.ends_with("register") {
+        if let Some(code) = recovery_code {
+            Vault::parse(&account, &code)?.save()?;
+        }
+    }
 
     let config = WebDavSyncConfig {
         server_url: server_url.clone(),
@@ -712,13 +795,78 @@ pub async fn mov_cloud_auth(
 }
 
 /// 退出 Mov. 官方云同步账号（吊销远端会话令牌并清除本地同步配置）
+/// Keep the account token and 64-bit Android song IDs out of JavaScript.
+#[tauri::command]
+pub async fn mov_playback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+    update: Option<Value>,
+    track: Option<crate::state::TrackInfo>,
+) -> AppResult<Value> {
+    let config = load_webdav_config(&app);
+    if cloud_value(&app, &account, "handoff") != true || !config.auto_sync || !mov::official(&config.server_url)
+        || config.username != account || config.password.is_empty()
+    {
+        return Err(AppError::Other("Mov playback disabled".into()));
+    }
+    let url = format!("{MOV_CLOUD_SYNC_URL}/v1/playback");
+    let client = state.http();
+    let vault = Vault::load(&account)?;
+    let remote = cloud_key_id(&app, &client, &config).await?;
+    if vault.as_ref().map(Vault::fingerprint) != remote {
+        return Err(AppError::Crypto(mov::LOCKED.into()));
+    }
+    if cloud_value(&app, &account, "handoff") != true {
+        return Err(AppError::Other("Mov playback disabled".into()));
+    }
+    let request = if let Some(mut payload) = update {
+        let track = track.ok_or_else(|| AppError::Other("Missing track".into()))?;
+        if track.source == crate::state::TrackSource::Local {
+            return Err(AppError::Other("Local track".into()));
+        }
+        let song = manager::tracks_to_sync_songs_pub(&[track]).pop()
+            .ok_or_else(|| AppError::Other("Unsupported track".into()))?;
+        payload["song"] = serde_json::json!({
+            "id": song.id, "albumId": song.album_id, "name": song.name,
+            "artist": song.artist, "album": song.album, "durationMs": song.duration_ms,
+            "channelId": song.channel_id, "audioId": song.audio_id, "subAudioId": song.sub_audio_id,
+            "mediaUri": song.media_uri.split('?').next().filter(|s| s.starts_with("ytmusic://video/")),
+        });
+        if let Some(key) = &vault { payload = key.seal_playback(&payload)?; }
+        client.put(url).json(&payload)
+    } else {
+        client.get(url)
+    };
+    let response = request.timeout(std::time::Duration::from_secs(8))
+        .header(reqwest::header::USER_AGENT, MOV_CLOUD_USER_AGENT)
+        .basic_auth(&config.username, Some(&config.password)).send().await?;
+    if response.status() != reqwest::StatusCode::CONFLICT {
+        response.error_for_status_ref()?;
+    }
+    let mut body: Value = response.json().await?;
+    if let Some(playback) = body.get_mut("playback").filter(|p| p.is_object()) {
+        if let Some(key) = &vault { *playback = key.open_playback(playback)?; }
+        let song: SyncSong = serde_json::from_value(playback["song"].take())?;
+        let mut track = serde_json::to_value(manager::sync_song_to_track_pub(&song))?;
+        // SyncSong normally emits JSON numbers, which lose precision in the webview.
+        track["sync_payload"]["id"] = Value::String(song.id);
+        track["sync_payload"]["albumId"] = Value::String(song.album_id);
+        playback["track"] = track;
+    }
+    Ok(body)
+}
+
 #[tauri::command]
 pub async fn mov_cloud_logout(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let config = load_webdav_config(&app);
-    if config.server_url.contains("sync.restinnotes.me") && !config.password.is_empty() {
+    if mov::official(&config.server_url) && !config.password.is_empty() {
+        set_cloud_value(&app, &config.username, "handoff", false.into())?;
+        mov::forget(&config.username)?;
         let _ = state
             .http()
-            .post(format!("{}/v1/auth/logout", config.server_url.trim_end_matches('/')))
+            .post(format!("{MOV_CLOUD_SYNC_URL}/v1/auth/logout"))
+            .timeout(std::time::Duration::from_secs(6))
             .header(reqwest::header::USER_AGENT, MOV_CLOUD_USER_AGENT)
             .basic_auth(&config.username, Some(&config.password))
             .send()
@@ -738,6 +886,7 @@ pub async fn configure_webdav_sync(
     password: String,
     base_path: Option<String>,
 ) -> AppResult<Value> {
+    let server_url = mov::canonical(&server_url).to_string();
     let bp = base_path.unwrap_or_default();
     let api = crate::sync::webdav_api::WebDavApiClient::new(
         &state.http(), &server_url, &username, &password, &bp,
@@ -779,13 +928,30 @@ pub async fn sync_webdav(
         history_deletions.as_deref(),
         local_stats_payload(&state),
     )?;
+    let (vault, remote) = if mov::official(&config.server_url) {
+        let remote = cloud_key_id(&app, &state.http(), &config).await?;
+        let key = Vault::load(&config.username)?;
+        if remote.is_some() && key.as_ref().map(Vault::fingerprint) != remote {
+            return Err(AppError::Crypto(mov::LOCKED.into()));
+        }
+        (key, remote)
+    } else { (None, None) };
+    let key_id = vault.as_ref().map(Vault::fingerprint);
     let outcome = manager::sync_webdav(
         &state.http(),
-        &mut config,
+        &mut config, vault, remote.is_some(),
         &local_data,
         playlist_epoch,
     )
     .await?;
+    let latest = load_webdav_config(&app);
+    if latest.server_url != config.server_url || latest.username != config.username || latest.password != config.password {
+        return Err(AppError::Other("同步账号已切换".into()));
+    }
+    if let Some(id) = key_id {
+        set_cloud_value(&app, &config.username, "keyId", id.into())?;
+    }
+    config.auto_sync = latest.auto_sync;
     apply_merged_stats(&app, &state, &outcome.merged);
     save_webdav_config(&app, &config);
     // 与 sync_github 同理：无本地变化不 emit，消除自激同步环
@@ -910,12 +1076,7 @@ fn dir_size(path: &std::path::Path) -> std::io::Result<u64> {
 #[tauri::command]
 pub async fn export_playlists(app: AppHandle) -> AppResult<Value> {
     use crate::library::playlist::PlaylistStore;
-    let playlists_path = {
-        let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        path.push("NeriPlayer");
-        path.push("playlists.json");
-        path
-    };
+    let playlists_path = crate::fsutil::user_data_dir().join("playlists.json");
     let store = PlaylistStore::load_strict(&playlists_path)?;
 
     // 转换为 SyncPlaylist 格式（Android 兼容）
@@ -1053,12 +1214,7 @@ pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
                 // 尝试 Desktop 格式
                 if let Ok(imported) = serde_json::from_value::<Vec<Playlist>>(parsed.clone()) {
                     count = imported.len();
-                    let playlists_path = {
-                        let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-                        path.push("NeriPlayer");
-                        path.push("playlists.json");
-                        path
-                    };
+                    let playlists_path = crate::fsutil::user_data_dir().join("playlists.json");
                     let mut store = PlaylistStore::load_strict(&playlists_path)?;
                     for pl in imported {
                         if !store.playlists.iter().any(|p| p.name == pl.name) {
@@ -1156,7 +1312,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>) -> AppRes
         .map_err(|e| AppError::Other(format!("Read config failed: {}", e)))?;
     let payload: DesktopConfigFile = serde_json::from_str(&content)
         .map_err(|e| AppError::Other(format!("Parse config failed: {}", e)))?;
-    if payload.kind != CONFIG_FILE_KIND
+    if !matches!(payload.kind.as_str(), CONFIG_FILE_KIND | LEGACY_CONFIG_FILE_KIND)
         || (payload.format_version != 0 && payload.format_version > CONFIG_FILE_VERSION)
         || payload.platform != "pc"
     {

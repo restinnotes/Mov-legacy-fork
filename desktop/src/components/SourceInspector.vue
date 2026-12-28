@@ -1,19 +1,43 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { extractVideoTitle } from '@/modules/playback/biliParts'
-import { openOriginal, videoTarget } from '@/modules/sourceInspector/openOriginal'
-import { usePlayerStore } from '@/stores/player'
+import {
+  hasYouTubeOriginal,
+  openOriginal,
+  openYouTubeOriginal,
+  videoTarget,
+} from '@/modules/sourceInspector/openOriginal'
+import {
+  extractKnownNeteaseFee,
+  isNeteaseTrack,
+  navigateToNeteaseAlbum,
+  navigateToNeteaseArtist,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+  resolveNeteaseAccessTag,
+  resolveNeteaseTrackMetadata,
+  type NeteaseArtistRef,
+  type NeteaseTrackMetadata,
+} from '@/modules/netease/navigation'
+import { displayAlbum, usePlayerStore } from '@/stores/player'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { useSourceInspectorStore } from '@/stores/sourceInspector'
+import { useToastStore } from '@/stores/toast'
 import { splitTimestampSegments } from '@/modules/markers'
 import QueuePanel from './QueuePanel.vue'
 import MovIcon from '@/components/mov/MovIcon.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import type { BiliCommentItem } from '@/modules/sourceInspector/types'
 
 const { t } = useI18n()
+const router = useRouter()
 const player = usePlayerStore()
+const ws = useMovWorkspaceStore()
 const inspector = useSourceInspectorStore()
+const toast = useToastStore()
 
 const EST_ROW_HEIGHT = 148
 const OVERSCAN_ROWS = 6
@@ -208,6 +232,17 @@ const activeChapterIndex = computed(() => {
 const expandedDesc = ref(false)
 const commentsOpen = ref(false)
 const part = ref<number | null>(null)
+const isNeteaseCurrent = computed(() => isNeteaseTrack(player.currentTrack))
+const isYouTubeCurrent = computed(() => hasYouTubeOriginal(player.currentTrack))
+const neteaseMeta = ref<NeteaseTrackMetadata>({ album: null, artists: [], fee: null })
+const neteaseAccessTag = computed(() =>
+  resolveNeteaseAccessTag(neteaseMeta.value.fee ?? extractKnownNeteaseFee(player.currentTrack)),
+)
+const neteaseAlbumDisplay = computed(() => {
+  if (neteaseMeta.value.album?.name) return neteaseMeta.value.album.name
+  const raw = player.currentTrack?.album || ''
+  return raw ? displayAlbum(raw) : ''
+})
 let version = 0
 watch(() => player.currentTrack, async track => {
   const token = ++version
@@ -215,12 +250,36 @@ watch(() => player.currentTrack, async track => {
   inspector.bindTrack(track)
   if (priorKey !== inspector.identityKey) { commentsOpen.value = false; expandedDesc.value = false }
   part.value = null
-  if (!track || !inspector.isBilibili) return
-  try {
-    const target = await videoTarget(track)
-    if (token === version) part.value = target.page
-  } catch { /* A missing source page is unknown, never the visible queue index. */ }
+  neteaseMeta.value = { album: null, artists: [], fee: null }
+  if (!track) return
+  if (inspector.isBilibili) {
+    try {
+      const target = await videoTarget(track)
+      if (token === version) part.value = target.page
+    } catch { /* A missing source page is unknown, never the visible queue index. */ }
+  } else if (isNeteaseTrack(track)) {
+    try {
+      const meta = await resolveNeteaseTrackMetadata(track)
+      if (token === version) neteaseMeta.value = meta
+    } catch { /* fallback click handlers still retry on demand */ }
+  }
 }, { immediate: true })
+
+function openNeteaseAlbum() {
+  if (neteaseMeta.value.album) {
+    void navigateToNeteaseAlbum(neteaseMeta.value.album.id, router, ws)
+    return
+  }
+  void openNeteaseTrackAlbum(player.currentTrack, router, ws, toast)
+}
+
+function openNeteaseArtist(artist?: NeteaseArtistRef) {
+  if (artist) {
+    void navigateToNeteaseArtist(artist, router, ws)
+    return
+  }
+  void openNeteaseTrackArtist(player.currentTrack, router, ws, toast)
+}
 function openComments() {
   commentsOpen.value = true
   inspector.requestComments()
@@ -233,10 +292,18 @@ const replyOf = (rpid: string) => inspector.replyThreads[rpid]
   <section class="si" aria-label="Source Inspector">
     <header class="source-summary" data-testid="source-summary">
       <div class="source-heading">
-        <h2>投稿简介</h2>
+        <h2>{{ inspector.isBilibili ? '投稿简介' : (isYouTubeCurrent ? 'YouTube' : (isNeteaseCurrent ? '网易云音乐' : '曲目来源')) }}</h2>
         <button v-if="inspector.isBilibili" class="external" @click="openOriginal(player.currentTrack)">
           <MovIcon name="out" :size="14" />
           <span>打开 B 站原视频</span>
+        </button>
+        <button v-else-if="isYouTubeCurrent" class="external" @click="openYouTubeOriginal(player.currentTrack)">
+          <MovIcon name="out" :size="14" />
+          <span>打开 YouTube 原视频</span>
+        </button>
+        <button v-else-if="isNeteaseCurrent" class="external" @click="openNeteaseAlbum">
+          <MovIcon name="album" :size="14" />
+          <span>查看专辑</span>
         </button>
       </div>
       <template v-if="inspector.isBilibili">
@@ -255,6 +322,52 @@ const replyOf = (rpid: string) => inspector.replyThreads[rpid]
           <time v-if="inspector.info?.pubdate">{{ formatDate(inspector.info.pubdate) }}</time>
           <button v-if="inspector.info?.desc" @click="expandedDesc = !expandedDesc">{{ expandedDesc ? '收起简介' : '完整简介' }}</button>
           <button @click="openComments()">评论<span v-if="(inspector.info?.statReply ?? commentTotal) > 0"> · {{ formatCount(inspector.info?.statReply ?? commentTotal) }}</span></button>
+        </div>
+      </template>
+      <template v-else-if="isYouTubeCurrent">
+        <h3 class="source-title">{{ player.currentTrack?.title }}</h3>
+        <div class="source-facts">
+          <span v-if="player.currentTrack?.artist">{{ player.currentTrack.artist }}</span>
+          <span v-if="player.currentTrack?.album">{{ displayAlbum(player.currentTrack.album) }}</span>
+        </div>
+      </template>
+      <template v-else-if="isNeteaseCurrent">
+        <div class="source-netease-meta">
+          <div v-if="neteaseAccessTag" class="source-netease-vip">
+            <NeteaseVipBadge :fee="neteaseMeta.fee ?? extractKnownNeteaseFee(player.currentTrack)" />
+            <span>{{ neteaseAccessTag.description }}</span>
+          </div>
+          <div class="source-netease-row">
+            <span class="source-netease-label">专辑</span>
+            <button type="button" class="source-netease-link" @click="openNeteaseAlbum">
+              <MovIcon name="album" :size="14" />
+              <span>{{ neteaseAlbumDisplay || '查看所属专辑' }}</span>
+            </button>
+          </div>
+          <div class="source-netease-row">
+            <span class="source-netease-label">歌手</span>
+            <div v-if="neteaseMeta.artists.length > 0" class="source-netease-artists">
+              <button
+                v-for="artist in neteaseMeta.artists"
+                :key="artist.id"
+                type="button"
+                class="source-netease-link"
+                @click="openNeteaseArtist(artist)"
+              >
+                <MovIcon name="artist" :size="14" />
+                <span>{{ artist.name }}</span>
+              </button>
+            </div>
+            <button
+              v-else
+              type="button"
+              class="source-netease-link"
+              @click="openNeteaseArtist()"
+            >
+              <MovIcon name="artist" :size="14" />
+              <span>{{ player.currentTrack?.artist || '查看歌手' }}</span>
+            </button>
+          </div>
         </div>
       </template>
       <p v-else class="source-status">{{ player.currentTrack?.artist || '当前来源未提供投稿简介' }}</p>
@@ -758,6 +871,43 @@ const replyOf = (rpid: string) => inspector.replyThreads[rpid]
 .source-desc.expanded { display:block; }
 .source-facts { flex-wrap:wrap; gap:4px 14px; }
 .source-facts span { overflow-wrap:anywhere; }
+.source-netease-meta { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+.source-netease-vip {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:6px 10px;
+  border-radius:7px;
+  background:rgba(217, 59, 59, 0.1);
+  border:1px solid rgba(224, 75, 75, 0.28);
+  font-size:12px;
+  line-height:1.45;
+  color:var(--np-on-surface,var(--md-on-surface));
+}
+.source-netease-row { display:flex; align-items:flex-start; gap:10px; font-size:13px; line-height:1.45; }
+.source-netease-label { flex:none; min-width:30px; padding-top:4px; font-size:12px; color:var(--np-on-surface-variant,var(--md-on-surface-variant)); }
+.source-netease-artists { display:flex; flex-wrap:wrap; gap:6px; min-width:0; }
+.source-netease-link {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  max-width:100%;
+  padding:3px 9px;
+  border-radius:6px;
+  border:1px solid var(--md-outline-variant);
+  background:rgba(255,255,255,0.04);
+  color:var(--mov-gold, var(--np-primary, var(--md-primary)));
+  font-size:12.5px;
+  line-height:1.35;
+  text-align:left;
+  cursor:pointer;
+  transition:background 0.14s, border-color 0.14s;
+}
+.source-netease-link span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.source-netease-link:hover {
+  background:rgba(255,255,255,0.1);
+  border-color:var(--mov-gold, var(--np-primary, var(--md-primary)));
+}
 .comment-overlay { position:absolute; inset:0; padding:12px; background:var(--mov-panel-bg,var(--md-surface-container)); z-index:3; display:flex; flex-direction:column; min-height:0; }
 .source-chapters {
   flex: none;

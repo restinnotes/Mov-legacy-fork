@@ -424,6 +424,58 @@ pub async fn get_youtube_playlist_detail(
     Ok(detail)
 }
 
+#[tauri::command]
+pub async fn get_bili_classical_radar(
+    page: u32,
+    verify_account: Option<bool>,
+    seed_bvids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::api::bilibili::client::BiliMusicUpdateItem>> {
+    let mid = state.auth.lock().bilibili.as_ref().and_then(|a| a.mid)
+        .ok_or_else(|| AppError::Other("BILI_RADAR_LOGIN_REQUIRED".into()))?;
+    let client = state.bilibili();
+    if verify_account.unwrap_or(false) {
+        client.verify_radar_account(mid).await?;
+    }
+    let home_result = client.classical_radar_page(page.max(1)).await;
+    let mut merged = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut home_err = None;
+
+    match home_result {
+        Ok(items) => {
+            for item in items {
+                if seen.insert(item.bvid.clone()) {
+                    merged.push(item);
+                }
+            }
+        }
+        Err(err) => {
+            home_err = Some(err);
+        }
+    }
+
+    // Supplement with Bilibili archive/related recommendations seeded from Mov. listening history
+    if let Some(seeds) = seed_bvids {
+        for seed in seeds.into_iter().filter(|s| s.starts_with("BV")).take(2) {
+            if let Ok(related) = client.classical_radar_related(&seed).await {
+                for item in related {
+                    if item.bvid != seed && seen.insert(item.bvid.clone()) {
+                        merged.push(item);
+                    }
+                }
+            }
+        }
+    }
+
+    if merged.is_empty() {
+        if let Some(err) = home_err {
+            return Err(err);
+        }
+    }
+    Ok(merged)
+}
+
 /// 获取已关注 UP 主的 B 站音乐区投稿更新（对齐 Android 首页「新更新」）
 #[tauri::command]
 pub async fn get_bili_music_updates(

@@ -28,12 +28,17 @@ const GENERIC_GENRES = new Set([
   'symphony', 'concerto', 'sonata', 'pianoconcerto', 'pianosonata',
 ])
 
+// Some stage works are indexed only under their full catalogued titles.
+const STAGE_TITLES = new Map([
+  ['lohengrin', 'lohengrinwwv75'], ['tannhauser', 'tannhauserwwv70'], ['oberon', 'oberonj306'],
+])
+const EXCERPT_SOURCE_RE = /[(（]\s*from\s+([^()（）\n]+)[)）]/iu
 const AMBIGUOUS_SOLO_WORK_ALIASES = new Set([
   'requiem', '安魂曲', 'chaconne', '恰空', '恰空舞曲', '热情', '悲怆', '小星星',
   'ballade', '叙事曲', 'nocturne', '夜曲', 'intermezzo', '间奏曲', 'scherzo', '诙谐曲',
   'impromptu', '即兴曲', 'overture', '序曲', 'fantasia', '幻想曲', 'prelude', '前奏曲',
   'partita', '帕蒂塔', 'suite', '组曲', 'mass', '弥撒', 'cantata', '康塔塔',
-  'carnaval', '狂欢节', '彩叶', 'siegfried', '齐格弗里德', 'parsifal', '帕西法尔',
+  'movement', 'lied', 'standchen', 'arioso', 'hoffnung', 'fantaisie', 'fantasy', 'dances', 'hungarian', 'chanson', 'concert', 'legend', 'carnaval', '狂欢节', '彩叶', 'siegfried', '齐格弗里德', 'parsifal', '帕西法尔',
 ])
 
 const GENERIC_NUMBERED_ALIAS_RE =
@@ -91,7 +96,7 @@ function prettyTag(tag: string): string {
   return tag.toUpperCase()
 }
 
-function prefixOwnerOf(tag: string): string | null {
+export function prefixOwnerOf(tag: string): string | null {
   if (tag === 'bwv') return 'local:bach'
   if (tag.startsWith('hob')) return 'local:haydn'
   if (tag === 'wab') return 'local:bruckner'
@@ -229,8 +234,10 @@ export class TitleWorkResolver {
     composers: CatalogSpan[],
     includeParentWorks: boolean,
     candidates: Set<string>,
-  ): Work[] {
+  ): { works: Work[]; composerHint: string | null } {
     const out = new Map<string, Work>()
+    // Multiple dictionary entries can establish authorship without identifying one work.
+    const composerHints = new Set<string>()
     const idsOf = (hit: CatalogSpan) => [...new Set(hit.refs.filter(r => r.kind === 'composer').map(r => r.id))]
     const global = [...new Set(composers.flatMap(idsOf))]
 
@@ -377,6 +384,7 @@ export class TitleWorkResolver {
             return []
           }
           if (refs.length <= 1) return all.filter(w => subOf(w) === null)
+          if (field === 0 && prefixOwner === cid && all.length > 1) composerHints.add(cid)
           candidates.add(`${tag}.${number}`)
           return []
         }
@@ -480,7 +488,19 @@ export class TitleWorkResolver {
         }
       }
 
+      // On an aria track, “(from <opera>)” outranks individual lyric words.
+      // A shorter song with the same title is not evidence of the opera's composer.
+      const excerpt = EXCERPT_SOURCE_RE.exec(text)
+      const sourceKey = excerpt && normalizeCatalogKey(excerpt[1])
+      if (excerpt && sourceKey && global.length === 0 && out.size === 0) {
+        const key = STAGE_TITLES.get(sourceKey) ?? sourceKey
+        const stage = lookup(key).map(canonical).filter((w): w is Work =>
+          !!w && ['stage', 'opera'].includes(w.genre?.toLowerCase() ?? ''))
+        if (stage.length === 1) record(stage[0], { start: excerpt.index, end: excerpt.index + excerpt[0].length })
+        else for (const w of stage) composerHints.add(w.composerId)
+      }
       for (const h of named.filter(n => n.field === field)) {
+        if (excerpt && (h.start < excerpt.index || h.key !== sourceKey)) continue
         const span = { start: h.start, end: h.end }
         if (contradictions.some(c => sameClause(text, c, span))) continue
         const outComposers = [...new Set([...out.values()].map(w => w.composerId))]
@@ -502,7 +522,11 @@ export class TitleWorkResolver {
                 .filter((w): w is Work => w !== null),
             )
             const single = singleOrNull(unique)
+            if (excerpt && single?.genre?.toLowerCase() === 'vocal') continue
             if (single && !single.id.startsWith('title:')) record(single, span)
+            if (field === 0 && unique.length > 1 && unique.length === h.refs.length && h.key.length >= 10) {
+              for (const w of unique) composerHints.add(w.composerId)
+            }
           }
           continue
         }
@@ -568,6 +592,6 @@ export class TitleWorkResolver {
       }
     }
 
-    return [...out.values()]
+    return { works: [...out.values()], composerHint: singleOrNull([...composerHints]) }
   }
 }

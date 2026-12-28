@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadKey } from '@/modules/download/identity'
 import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { usePlayerStore, displayAlbum, type LyricLine, type TrackInfo } from '@/stores/player'
 import { usePlaybackMarkersStore } from '@/stores/playbackMarkers'
@@ -7,6 +8,13 @@ import { useLikedSongsStore } from '@/stores/likedSongs'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useDownloadStore } from '@/stores/download'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import {
+  extractNeteaseSongId,
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
@@ -1539,15 +1547,10 @@ const currentLyricOffsetSourceLabel = computed(() => {
 })
 
 const currentTrackId = computed(() => player.currentTrack?.id || '')
-const currentNeteaseSongNumericId = computed(() => {
-  const id = currentTrackId.value
-  if (!id.startsWith('netease:')) return null
-  const num = Number(id.replace('netease:', ''))
-  return Number.isFinite(num) && num > 0 ? num : null
-})
-const currentDownloadTask = computed(() => currentTrackId.value ? downloadStore.downloading.get(currentTrackId.value) : undefined)
-const currentDownloadedTrack = computed(() => currentTrackId.value ? downloadStore.getDownloadedTrack(currentTrackId.value) : undefined)
-const isCurrentDownloaded = computed(() => currentTrackId.value ? downloadStore.isDownloaded(currentTrackId.value) : false)
+const currentNeteaseSongNumericId = computed(() => extractNeteaseSongId(player.currentTrack))
+const currentDownloadTask = computed(() => player.currentTrack ? downloadStore.downloading.get(downloadKey(player.currentTrack)) : undefined)
+const currentDownloadedTrack = computed(() => player.currentTrack ? downloadStore.getDownloadedTrack(downloadKey(player.currentTrack)) : undefined)
+const isCurrentDownloaded = computed(() => player.currentTrack ? downloadStore.isDownloaded(downloadKey(player.currentTrack)) : false)
 const isCurrentDownloading = computed(() => !!currentDownloadTask.value)
 const isCurrentDownloadCancellable = computed(() => {
   const status = currentDownloadTask.value?.status
@@ -1754,61 +1757,33 @@ async function handleDownloadAction() {
   if (!track) return
   showMoreSheet.value = false
   if (isCurrentDownloadCancellable.value) {
-    await downloadStore.cancelDownload(track.id)
+    await downloadStore.cancelDownload(downloadKey(track))
     return
   }
   if (isCurrentDownloaded.value && !player.isPlayingFromDownload) {
-    player.handleDownloadedFileRemoved(track.id, downloadStore.getDownloadedTrack(track.id)?.filePath)
+    player.handleDownloadedFileRemoved(downloadKey(track), downloadStore.getDownloadedTrack(downloadKey(track))?.filePath)
     await downloadStore.redownloadTrack(track)
   } else {
     await downloadStore.downloadTrack(track)
   }
 }
 
+const ws = useMovWorkspaceStore()
+
 async function openCurrentAlbum() {
-  const songId = currentNeteaseSongNumericId.value
-  if (!songId) return
-  try {
-    const detail = await invoke<any>('get_netease_song_detail', { songId })
-    const song = detail?.songs?.[0]
-    const albumId = song?.al?.id || song?.album?.id
-    if (!albumId) {
-      toast.error(t('player.not_available'))
-      return
-    }
-    hideMoreSheet()
-    // 先收起正在播放页，再跳转专辑，避免详情盖在 NP 下面
-    emit('collapse')
-    await router.push({ name: 'netease-album', params: { id: String(albumId) } })
-  } catch (e) {
-    log.error('Open album failed:', e)
-    toast.error(String(e))
-  }
+  const track = player.currentTrack
+  if (!track || !isNeteaseTrack(track)) return
+  hideMoreSheet()
+  const ok = await openNeteaseTrackAlbum(track, router, ws, toast)
+  if (ok) emit('collapse')
 }
 
 async function openCurrentArtist() {
-  const songId = currentNeteaseSongNumericId.value
-  if (!songId) return
-  try {
-    const detail = await invoke<any>('get_netease_song_detail', { songId })
-    const song = detail?.songs?.[0]
-    const artist = (song?.ar || []).find((a: any) => a?.id)
-    if (!artist?.id) {
-      toast.error(t('player.not_available'))
-      return
-    }
-    hideMoreSheet()
-    // 先收起正在播放页，再跳转歌手页，避免详情盖在 NP 下面
-    emit('collapse')
-    await router.push({
-      name: 'netease-artist',
-      params: { id: String(artist.id) },
-      query: { name: artist.name || primaryArtistName.value },
-    })
-  } catch (e) {
-    log.error('Open artist failed:', e)
-    toast.error(String(e))
-  }
+  const track = player.currentTrack
+  if (!track || !isNeteaseTrack(track)) return
+  hideMoreSheet()
+  const ok = await openNeteaseTrackArtist(track, router, ws, toast)
+  if (ok && !ws.showArtistPickerModal) emit('collapse')
 }
 
 function openListenTogetherFromMore() {
@@ -1829,6 +1804,8 @@ async function shareSong() {
   if (track.id.startsWith('netease:')) {
     const nid = track.id.replace('netease:', '')
     url = `https://music.163.com/song?id=${nid}`
+  } else if (/^qq:[A-Za-z0-9]{1,64}$/.test(track.id)) {
+    url = `https://y.qq.com/n/ryqq/songDetail/${track.id.slice(3)}`
   } else if (track.id.startsWith('bilibili:')) {
     const bid = track.id.replace('bilibili:', '')
     url = `https://www.bilibili.com/video/${bid}`
@@ -1853,7 +1830,8 @@ const albumName = computed(() => {
   const album = player.currentTrack?.album || ''
   return displayAlbum(album)
 })
-const canViewNeteaseAlbum = computed(() => currentSource.value === 'netease' && !!albumName.value && !!currentNeteaseSongNumericId.value)
+const canViewNeteaseAlbum = computed(() =>
+  isNeteaseTrack(player.currentTrack) && !!currentNeteaseSongNumericId.value)
 
 // 主歌手名 (展示用, 多歌手取第一个)
 const primaryArtistName = computed(() => {
@@ -1861,7 +1839,7 @@ const primaryArtistName = computed(() => {
   return artist.split(/\s*[/,、·]\s*/)[0] || ''
 })
 const canViewNeteaseArtist = computed(() =>
-  currentSource.value === 'netease' && !!primaryArtistName.value && !!currentNeteaseSongNumericId.value)
+  isNeteaseTrack(player.currentTrack) && !!currentNeteaseSongNumericId.value)
 
 // 进度条下方音质信息（不展示 Local / download 占位）
 // 纸面规格: 最高/极高/杜比… + 可选编解码; 不展示 kbps 数字
@@ -2238,7 +2216,13 @@ const sliderActiveColor = computed(() => {
           <transition :name="metaTransitionName">
             <div :key="nowPlayingTrackKey" class="np-meta">
               <h2 class="np-title" @contextmenu="openContextMenu($event, 'title')">{{ player.currentTrack?.title || t('player.not_playing') }}</h2>
-              <p class="np-artist" @contextmenu="openContextMenu($event, 'artist')">{{ player.currentTrack?.artist || '' }}</p>
+              <p
+                class="np-artist"
+                :class="{ 'np-artist--clickable': canViewNeteaseArtist }"
+                :title="canViewNeteaseArtist ? '查看歌手' : undefined"
+                @click="canViewNeteaseArtist && openCurrentArtist()"
+                @contextmenu="openContextMenu($event, 'artist')"
+              >{{ player.currentTrack?.artist || '' }}</p>
             </div>
           </transition>
         </div>
@@ -2684,7 +2668,7 @@ const sliderActiveColor = computed(() => {
             <button v-if="canViewNeteaseAlbum" class="np-more-list-item" @click="openCurrentAlbum">
               <span class="material-symbols-rounded">library_music</span>
               <div class="np-more-list-info">
-                <span class="np-more-list-headline">{{ t('player.view_album', { name: albumName }) }}</span>
+                <span class="np-more-list-headline">{{ albumName ? t('player.view_album', { name: albumName }) : '查看专辑' }}</span>
               </div>
             </button>
 
@@ -2692,7 +2676,7 @@ const sliderActiveColor = computed(() => {
             <button v-if="canViewNeteaseArtist" class="np-more-list-item" @click="openCurrentArtist">
               <span class="material-symbols-rounded">artist</span>
               <div class="np-more-list-info">
-                <span class="np-more-list-headline">{{ t('player.view_artist', { name: primaryArtistName }) }}</span>
+                <span class="np-more-list-headline">{{ primaryArtistName ? t('player.view_artist', { name: primaryArtistName }) : '查看歌手' }}</span>
               </div>
             </button>
 
@@ -3903,6 +3887,15 @@ const sliderActiveColor = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  &--clickable {
+    cursor: pointer;
+
+    &:hover {
+      color: #fff;
+      text-decoration: underline;
+    }
+  }
 }
 
 .np-parts-chip-wrap {

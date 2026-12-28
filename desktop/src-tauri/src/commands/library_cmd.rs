@@ -20,10 +20,7 @@ pub async fn scan_music_directory(
 
 // 播放列表路径
 fn playlists_path() -> std::path::PathBuf {
-    let mut path = dirs_next::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    path.push("NeriPlayer");
-    path.push("playlists.json");
-    path
+    crate::fsutil::user_data_dir().join("playlists.json")
 }
 
 #[derive(Serialize)]
@@ -31,6 +28,7 @@ pub struct PlaylistInfo {
     pub id: i64,
     pub name: String,
     pub track_count: usize,
+    pub duration_ms: u64,
     pub modified_at: u64,
     pub cover_url: Option<String>,
 }
@@ -97,15 +95,18 @@ fn list_playlists_blocking(path: std::path::PathBuf) -> AppResult<Vec<PlaylistIn
                 .cloned()
         });
         let mut seen = std::collections::HashSet::new();
-        let unique_count = p.tracks.iter()
+        let (unique_count, duration_ms) = p.tracks.iter()
             .filter(|track| {
                 !track.id.is_empty() && seen.insert(playlist_track_key(track))
             })
-            .count();
+            .fold((0, 0u64), |(count, duration), track| {
+                (count + 1, duration.saturating_add(track.duration_ms))
+            });
         PlaylistInfo {
             id: p.id,
             name: p.name.clone(),
             track_count: unique_count,
+            duration_ms,
             modified_at: p.modified_at,
             cover_url: cover,
         }
@@ -122,6 +123,7 @@ pub async fn create_playlist(app: AppHandle, name: String) -> AppResult<Playlist
         id: pl.id,
         name: pl.name.clone(),
         track_count: 0,
+        duration_ms: 0,
         modified_at: pl.modified_at,
         cover_url: None,
     };
@@ -158,7 +160,7 @@ pub async fn rename_playlist(app: AppHandle, id: i64, name: String) -> AppResult
 }
 
 #[tauri::command]
-pub async fn get_playlist_tracks(id: i64) -> AppResult<Vec<TrackInfo>> {
+pub async fn get_playlist_tracks(id: i64, readable_files_only: Option<bool>) -> AppResult<Vec<TrackInfo>> {
     let started = Instant::now();
     log::info!(target: "playlist-io", "tracks begin playlist_id={}", id);
     let queued_at = Instant::now();
@@ -176,6 +178,13 @@ pub async fn get_playlist_tracks(id: i64) -> AppResult<Vec<TrackInfo>> {
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
         let mut seen = std::collections::HashSet::new();
         let tracks: Vec<TrackInfo> = pl.tracks.iter()
+            .filter(|track| {
+                if readable_files_only != Some(true) {
+                    return true;
+                }
+                let path = std::path::Path::new(&track.url);
+                path.is_absolute() && path.is_file() && std::fs::File::open(path).is_ok()
+            })
             .filter(|track| !track.id.is_empty() && seen.insert(playlist_track_key(track)))
             .cloned()
             .map(|mut track| {
@@ -246,18 +255,13 @@ pub async fn add_tracks_to_playlist(app: AppHandle, playlist_id: i64, tracks: Ve
     let path = playlists_path();
     let mut store = PlaylistStore::load_strict(&path)?;
 
-    let mut seen = std::collections::HashSet::new();
     let new_tracks: Vec<TrackInfo> = {
         let pl = store.playlists.iter().find(|p| p.id == playlist_id)
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        tracks
-            .into_iter()
-            .filter(|track| {
-                let key = playlist_track_key(track);
-                !track.id.is_empty()
-                    && !pl.tracks.iter().any(|current| playlist_track_key(current) == key)
-                    && seen.insert(key)
-            })
+        let mut seen: std::collections::HashSet<_> =
+            pl.tracks.iter().map(playlist_track_key).collect();
+        tracks.into_iter()
+            .filter(|track| !track.id.is_empty() && seen.insert(playlist_track_key(track)))
             .collect()
     };
 
@@ -288,9 +292,7 @@ pub async fn add_tracks_to_playlist(app: AppHandle, playlist_id: i64, tracks: Ve
         }
         let pl = store.playlists.iter_mut().find(|p| p.id == playlist_id)
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        for track in stamped_tracks.into_iter().rev() {
-            pl.tracks.insert(0, track);
-        }
+        pl.tracks.splice(..0, stamped_tracks);
         pl.modified_at = newest_added_at as u64;
         store.save(&path)?;
         let _ = app.emit("playlists-changed", ());

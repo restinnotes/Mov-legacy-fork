@@ -1,3 +1,4 @@
+import { downloadKey } from '../modules/download/identity.ts'
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
@@ -56,9 +57,12 @@ import {
   extractTrackCid,
   extractVideoTitle,
   fetchBiliVideoPages,
-  buildBiliPartTracks,
+  expandBiliQueue,
   isSameTrackIdentity,
+  trackPlaybackIdentityKey,
 } from '@/modules/playback/biliParts'
+import { missingAlbumTracks } from '@/modules/netease/album'
+import { isNeteaseTrack, loadNeteaseTrackAlbum } from '@/modules/netease/navigation'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
 const log = createLogger('player')
@@ -116,7 +120,7 @@ export function tracePlaybackUi(
     `stage=${stage}`,
     { generation: requestGeneration, id: track?.id, source, detail: safeDetail },
   )
-  if (!import.meta.env.DEV) return
+  if (!import.meta.env?.DEV) return
   void invoke<void>('trace_playback_ui', {
     request: {
       stage,
@@ -302,10 +306,6 @@ let playbackRequestToken = Date.now() * 1000
 // URL 过期检测 (10min)
 let lastUrlResolveTime = 0
 const URL_EXPIRY_MS = 10 * 60 * 1000
-
-// Track End 去重
-let lastTrackEndedId: string | null = null
-let lastTrackEndedTime = 0
 
 // 播放抽象层：解析缓存、预热仲裁、启动看门狗
 const playbackPrefetchManager = new PlaybackPrefetchManager()
@@ -497,6 +497,7 @@ export const usePlayerStore = defineStore('player', () => {
     requestGeneration: 0,
   })
   let loadedPlaybackRequestToken = 0
+  let lastEndedGeneration: number | null = null
   let deferredPlaybackSeek: DeferredPlaybackSeek | null = null
   let _speedInvokeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -555,7 +556,7 @@ export const usePlayerStore = defineStore('player', () => {
     track: TrackInfo | null | undefined,
     posMs: number,
     durMs: number,
-    options?: { emitSync?: boolean; forceZero?: boolean },
+    options?: { emitSync?: boolean; forceZero?: boolean; periodic?: boolean },
   ) {
     if (!track || !track.id) return
     const effectiveDur = Math.max(0, durMs || track.durationMs || 0)
@@ -567,11 +568,11 @@ export const usePlayerStore = defineStore('player', () => {
     const safePos = Math.max(0, Math.round(posMs))
     const latestPos = effectiveDur > 0 ? Math.max(0, effectiveDur - RESUME_COMPLETION_TOLERANCE_MS) : Number.MAX_SAFE_INTEGER
     if (effectiveDur > 0 && safePos >= latestPos) {
-      useHistoryStore().updateResumePosition(track, 0, { emitSync: options?.emitSync })
+      useHistoryStore().updateResumePosition(track, 0, options)
       return
     }
     if (safePos >= RESUME_MIN_POSITION_MS) {
-      useHistoryStore().updateResumePosition(track, safePos, { emitSync: options?.emitSync })
+      useHistoryStore().updateResumePosition(track, safePos, options)
     }
   }
 
@@ -638,6 +639,7 @@ export const usePlayerStore = defineStore('player', () => {
         state.currentTrackPlaylistKey,
         normalizeTrack,
         track => !!track.id && (!!track.audioUrl || !track.id.startsWith('local:')),
+        state.currentTrackCid,
       )
       queue.value = restored.queue
       queueIndex.value = restored.queueIndex
@@ -688,11 +690,19 @@ export const usePlayerStore = defineStore('player', () => {
         currentTrack.value,
         currentRenderedPosition(),
         durationMs.value || currentTrack.value?.durationMs || 0,
+        { periodic: true },
       )
     }
   }
 
   // Shuffle 三栈辅助函数
+  function resetShuffleOrder() {
+    shuffleHistory = []
+    shuffleFuture = []
+    if (shuffleEnabled.value) rebuildShuffleBag()
+    else shuffleBag = []
+  }
+
   /** Fisher-Yates 洗牌重建 shuffleBag，排除当前索引 */
   function rebuildShuffleBag() {
     shuffleBag = []
@@ -706,11 +716,12 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   /** 队列插入后更新 shuffle 索引 */
-  function shiftShuffleIndicesForInsert(insertIdx: number) {
-    shuffleBag = shuffleBag.map(i => i >= insertIdx ? i + 1 : i)
-    shuffleHistory = shuffleHistory.map(i => i >= insertIdx ? i + 1 : i)
-    shuffleFuture = shuffleFuture.map(i => i >= insertIdx ? i + 1 : i)
-    shuffleBag.push(insertIdx) // 新曲目加入未播放池
+  function shiftShuffleIndicesForInsert(insertIdx: number, count = 1) {
+    const shift = (i: number) => i >= insertIdx ? i + count : i
+    shuffleBag = shuffleBag.map(shift)
+    shuffleHistory = shuffleHistory.map(shift)
+    shuffleFuture = shuffleFuture.map(shift)
+    for (let i = 0; i < count; i++) shuffleBag.push(insertIdx + i)
   }
 
   /** 队列移除后更新 shuffle 索引 */
@@ -794,7 +805,12 @@ export const usePlayerStore = defineStore('player', () => {
       .filter(track => isRemotePlaybackTrack(track))
     if (candidates.length === 0) return
     playbackPrefetchManager.prefetchWindow(
-      [...candidates],
+      // Bilibili resolution writes the first CID and part title back to its input.
+      // Browsing a list must not turn a whole video into an explicit P1 selection.
+      candidates.map(track => ({
+        ...track,
+        syncPayload: track.syncPayload && { ...track.syncPayload },
+      })),
       playbackSourceSettings(),
       playbackUrlResolver,
     )
@@ -1012,6 +1028,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (_interpLoopStarted) return
     _interpLoopStarted = true
 
+    let lastPublish = 0
     function tick() {
       // 空闲（未播放且无 pendingSeek）时渲染一次最终位置后停表，避免常驻逐帧唤醒
       if (!_interpIsPlaying && !pendingSeek) {
@@ -1040,7 +1057,11 @@ export const usePlayerStore = defineStore('player', () => {
         _interpRenderedMs = Math.max(_interpRenderedMs, clamped)
       }
 
-      interpolatedPositionMs.value = Math.round(_interpRenderedMs)
+      // Keep the internal clock precise without rerendering both playback surfaces at monitor Hz.
+      if (now - lastPublish >= 60 || clamped === _interpDurationMs) {
+        lastPublish = now
+        interpolatedPositionMs.value = Math.round(_interpRenderedMs)
+      }
     }
 
     requestAnimationFrame(tick)
@@ -1058,6 +1079,7 @@ export const usePlayerStore = defineStore('player', () => {
       requestGeneration: number
     }>('player:position', (e) => {
       if (e.payload.requestGeneration !== playbackRequestToken) return
+      if (e.payload.requestGeneration === lastEndedGeneration) return
       // seek 后时间窗口内忽略旧位置事件
       if (Date.now() < seekGuardUntil) return
       if (!shouldAcceptPositionAfterSeek(e.payload.positionMs, e.payload.durationMs)) return
@@ -1081,6 +1103,9 @@ export const usePlayerStore = defineStore('player', () => {
     // 监听播放完成（对齐 Android handleTrackEnded）
     listen<{ requestGeneration: number }>('player:track-ended', (e) => {
       if (e.payload.requestGeneration !== playbackRequestToken) return
+      // 同一 BV 的不同分 P 共用曲目 ID，只对同一次播放去重。
+      if (lastEndedGeneration === e.payload.requestGeneration) return
+      lastEndedGeneration = e.payload.requestGeneration
       handleTrackEnded()
     })
 
@@ -1134,45 +1159,33 @@ export const usePlayerStore = defineStore('player', () => {
     if (token !== playbackRequestToken) return
     if (pages.length <= 1) return
 
-    const curIdx = queue.value.findIndex(t =>
-      t.id === track.id || (extractTrackBvid(t) === bvid && extractTrackCid(t) === extractTrackCid(track))
-    )
-    if (curIdx === -1) return
-
-    const parts = buildBiliPartTracks(bvid, track, pages)
-    const existingCids = new Set(
-      queue.value
-        .filter(t => extractTrackBvid(t) === bvid)
-        .map(t => extractTrackCid(t))
-        .filter((cid): cid is number => cid !== null),
-    )
-
-    const missing = parts.filter(p => {
-      const cid = extractTrackCid(p)
-      return cid !== null && !existingCids.has(cid)
-    })
-
-    if (missing.length === 0) return
-    if (token !== playbackRequestToken) return
-
-    queue.value.splice(curIdx + 1, 0, ...missing)
-    const currentPart = parts.find(p => extractTrackCid(p) === extractTrackCid(track)) || parts[0]
-    if (currentPart) {
-      if (currentPart.title && (track.title === extractVideoTitle(track) || !track.title)) {
-        track.title = currentPart.title
-        if (currentTrack.value?.id === track.id) {
-          currentTrack.value.title = currentPart.title
-        }
+    const index = queueIndex.value
+    if (!isSameTrackIdentity(queue.value[index], track)) return
+    const merged = expandBiliQueue(queue.value, index, bvid, pages)
+    if (!merged) return
+    const { part, remap } = merged
+    const update = (target: TrackInfo) => {
+      if (!target.title || target.title === extractVideoTitle(target)) target.title = part.title
+      if (!extractTrackCid(target)) {
+        target.album = part.album
+        target.syncPayload = { ...target.syncPayload, ...part.syncPayload }
       }
-      // 纠正多 P 视频第一 P 的时长（从全视频汇总的数千小时纠正为该 P 的真实独立时长）
-      if (currentPart.durationMs > 0 && (track.durationMs > currentPart.durationMs * 2 || track.durationMs > 3600 * 1000)) {
-        track.durationMs = currentPart.durationMs
-        queue.value[curIdx].durationMs = currentPart.durationMs
-        if (currentTrack.value?.id === track.id) {
-          currentTrack.value.durationMs = currentPart.durationMs
-          durationMs.value = currentPart.durationMs
-        }
+      if (part.durationMs > 0 && (!target.durationMs || target.durationMs > part.durationMs * 2 || target.durationMs > 3600000)) {
+        target.durationMs = part.durationMs
+        durationMs.value = part.durationMs
       }
+    }
+    update(merged.tracks[merged.current])
+    update(track)
+    if (merged.added.length || remap.size !== queue.value.length) {
+      const shift = (indices: number[]) => indices.flatMap(i => remap.has(i) ? [remap.get(i)!] : [])
+      if (shuffleEnabled.value) {
+        shuffleBag = [...shift(shuffleBag), ...merged.added]
+        shuffleHistory = shift(shuffleHistory)
+        shuffleFuture = shift(shuffleFuture)
+      }
+      queue.value = merged.tracks
+      queueIndex.value = merged.current
     }
     savePlayerState()
   }
@@ -1317,6 +1330,11 @@ export const usePlayerStore = defineStore('player', () => {
         track.playlistKey,
         extractTrackCid(track),
       )
+      // 手动点选队列中的分 P 也算已播放，不能再从随机池抽到它。
+      if (shuffleEnabled.value) {
+        const pending = shuffleBag.indexOf(queueIndex.value)
+        if (pending >= 0) shuffleBag.splice(pending, 1)
+      }
       // 推送元数据到后端镜像, 供系统媒体会话(SMTC/MPRIS)展示标题/歌手/封面/时长（PB-01）
       void invoke('update_media_metadata', {
         id: track.id,
@@ -1358,7 +1376,7 @@ export const usePlayerStore = defineStore('player', () => {
       isPlayingFromDownload.value = false
       isPlayingFromCache.value = false
 
-      const downloaded = useDownloadStore().getDownloadedTrack(track.id)
+      const downloaded = useDownloadStore().getDownloadedTrack(downloadKey(track))
       if (downloaded?.filePath && isRemotePlaybackTrack(track)) {
         try {
           const startPlan = currentLoadStartPlan()
@@ -1760,7 +1778,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 记录播放历史
       if (commandSource === 'local') {
         const history = useHistoryStore()
-        history.record(track)
+        history.record(track, track.durationMs >= RESUME_MIN_DURATION_MS ? startMs : 0)
       }
 
       // 持久化状态 + 预热下一首
@@ -1780,7 +1798,9 @@ export const usePlayerStore = defineStore('player', () => {
         seekGuardUntil = 0
       }
 
-      const msg = e instanceof Error ? e.message : String(e)
+      const rawMessage = e instanceof Error ? e.message : String(e)
+      const qqReason = rawMessage.match(/qq_(vip|preview|unavailable|expired)/)?.[1]
+      const msg = qqReason ? (i18n.global as any).t('qq.' + qqReason) : rawMessage
       log.error('Play failed:', summarizeLogError(msg))
       tracePlaybackUi(
         'play_failed',
@@ -2078,13 +2098,8 @@ export const usePlayerStore = defineStore('player', () => {
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
   async function handleTrackEnded() {
-    // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
-    if (trackId && trackId === lastTrackEndedId && Date.now() - lastTrackEndedTime < 2000) {
-      return
-    }
-    lastTrackEndedId = trackId
-    lastTrackEndedTime = Date.now()
+    window.dispatchEvent(new Event('mov:ended'))
 
     // 一起听会话激活时听众不本地推进: 暂停并上报 TRACK_FINISHED, 由房主/服务端决定切歌,
     // 避免因流时长差异先于房主播完而反向拖动整个房间（LB-02/LT-08）
@@ -2100,39 +2115,29 @@ export const usePlayerStore = defineStore('player', () => {
       forceZero: true,
     })
 
-    // 睡眠定时器
-    const isLast = !shuffleEnabled.value && queueIndex.value >= queue.value.length - 1
-    if (sleepTimerMode.value === 'end_of_track') {
-      await pause()
-      cancelSleepTimer()
+    const isLast = shuffleEnabled.value
+      ? !shuffleFuture.length && !shuffleBag.length
+      : queueIndex.value >= queue.value.length - 1
+    const sleep = sleepTimerMode.value === 'end_of_track'
+      || (sleepTimerMode.value === 'end_of_queue' && isLast)
+    if (sleep || !queue.value.length || (isLast && repeatMode.value === 'off')) {
+      if (sleep) cancelSleepTimer()
+      // 后端已耗尽音频，下一次点播放需要重新装载，不能 resume 空缓冲。
+      playbackStartupWatchdog.cancel()
+      isPlaying.value = false
+      _interpIsPlaying = false
+      _needsReload = !!currentTrack.value
+      pendingSeek = null
+      setRenderedPosition(0)
+      if (shuffleEnabled.value && isLast) rebuildShuffleBag()
+      savePlayerState()
       return
     }
-    if (sleepTimerMode.value === 'end_of_queue') {
-      if (isLast) {
-        await pause()
-        cancelSleepTimer()
-        return
-      }
+    if (currentTrack.value && (repeatMode.value === 'one' || (isLast && queue.value.length === 1))) {
+      await play(currentTrack.value, 'local', 0, false, false)
+      return
     }
-
-    if (repeatMode.value === 'one') {
-      // 单曲循环：重新播放当前曲目
-      if (currentTrack.value) {
-        await play(currentTrack.value, 'local', 0, false, false)
-      }
-    } else if (repeatMode.value === 'all') {
-      // 列表循环：强制推进到下一首（到末尾回到开头）
-      await next(true, 'local', false)
-    } else {
-      // 顺序播放：还有下一首则推进，否则停止
-      if (shuffleEnabled.value || queueIndex.value < queue.value.length - 1) {
-        await next(false, 'local', false)
-      } else {
-        // 停止播放但保留队列（对齐 Android stopPlaybackPreservingQueue）
-        await pause()
-        positionMs.value = 0
-      }
-    }
+    await next(repeatMode.value === 'all', 'local', false)
   }
 
   /**
@@ -2249,16 +2254,7 @@ export const usePlayerStore = defineStore('player', () => {
   async function toggleShuffle() {
     // 同 PB-03: 本地翻转, 不采信后端 toggle_shuffle 返回值
     shuffleEnabled.value = !shuffleEnabled.value
-    // Shuffle 三栈管理
-    if (shuffleEnabled.value) {
-      rebuildShuffleBag()
-      shuffleHistory = []
-      shuffleFuture = []
-    } else {
-      shuffleBag = []
-      shuffleHistory = []
-      shuffleFuture = []
-    }
+    resetShuffleOrder()
     log.info('shuffle ->', shuffleEnabled.value)
     savePlayerState()
   }
@@ -2327,15 +2323,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
     if (typeof options.shuffleEnabled === 'boolean' && shuffleEnabled.value !== options.shuffleEnabled) {
       shuffleEnabled.value = options.shuffleEnabled
-      if (shuffleEnabled.value) {
-        rebuildShuffleBag()
-        shuffleHistory = []
-        shuffleFuture = []
-      } else {
-        shuffleBag = []
-        shuffleHistory = []
-        shuffleFuture = []
-      }
+      resetShuffleOrder()
       changed = true
     }
     if (changed) savePlayerState()
@@ -2517,49 +2505,64 @@ export const usePlayerStore = defineStore('player', () => {
     )
     queue.value = [...tracks]
     queueIndex.value = startIndex
-    shuffleBag = []
-    shuffleHistory = []
-    shuffleFuture = []
+    resetShuffleOrder()
     void play(queue.value[startIndex])
   }
 
-  // 洗牌后替换队列并播放
+  // 随机选首曲，后续交给同一个随机播放开关。关闭时可直接按歌单顺序继续。
   function shufflePlay(tracks: TrackInfo[]) {
     if (tracks.length === 0) return
-    const shuffled = [...tracks]
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
-    }
-    queue.value = shuffled
-    queueIndex.value = 0
-    shuffleBag = []
-    shuffleHistory = []
-    shuffleFuture = []
-    play(shuffled[0])
+    shuffleEnabled.value = true
+    queue.value = [...tracks]
+    queueIndex.value = Math.floor(Math.random() * tracks.length)
+    resetShuffleOrder()
+    void play(queue.value[queueIndex.value])
   }
 
-  // 插入到当前曲目之后
+  // 仅探索页点播补全专辑，歌单、下一首和接力播放保持原队列范围。
+  async function playSearchResult(track: TrackInfo) {
+    playPreservingQueue(track)
+    if (!isNeteaseTrack(track)) return
+    const token = playbackRequestToken
+    const originalQueue = queue.value
+    try {
+      const album = await loadNeteaseTrackAlbum(track)
+      const index = queueIndex.value
+      if (token !== playbackRequestToken || originalQueue !== queue.value ||
+          !isSameTrackIdentity(queue.value[index], track) || album.length < 2) return
+      const { before, after } = missingAlbumTracks(queue.value, track, album)
+      if (!before.length && !after.length) return
+      queue.value.splice(index + 1, 0, ...after)
+      queue.value.splice(index, 0, ...before)
+      queueIndex.value += before.length
+      if (shuffleEnabled.value) {
+        shiftShuffleIndicesForInsert(index + 1, after.length)
+        shiftShuffleIndicesForInsert(index, before.length)
+      }
+      savePlayerState()
+    } catch (error) {
+      log.warn('Could not expand NetEase search result to album:', error)
+    }
+  }
+
   /**
    * 对齐手机端 Mov. `playSongAppendingToQueue` / `planQueueAppendAndPlay`：
    * 若队列中已存在同一曲目则直接跳转播放，否则追加到队列末尾并播放，绝不清空当前队列。
    */
-  function playPreservingQueue(track: TrackInfo) {
+  function playPreservingQueue(track: TrackInfo, startMs?: number) {
+    const playAt = (item: TrackInfo) => play(item, 'local', startMs ?? 0, false, startMs === undefined)
     const existing = queue.value.findIndex(t => isSameTrackIdentity(t, track))
     if (existing >= 0) {
       queueIndex.value = existing
       savePlayerState()
-      void play(queue.value[existing])
+      void playAt(queue.value[existing])
       return
     }
     queue.value.push(track)
     const idx = queue.value.length - 1
-    if (shuffleEnabled.value) {
-      shuffleBag.push(idx)
-    }
     queueIndex.value = idx
     savePlayerState()
-    void play(track)
+    void playAt(track)
   }
 
   // 插入到当前播放曲目的下一首（队列为空时自动开始播放，对齐手机端 addToQueueNextImpl）
@@ -2581,19 +2584,32 @@ export const usePlayerStore = defineStore('player', () => {
     savePlayerState()
   }
 
-  // 追加到队列末尾（按完整曲目身份去重以兼容 B 站多 P，队列为空时自动播放）
   function addToQueueEnd(track: TrackInfo) {
-    if (queue.value.length === 0) {
-      playPreservingQueue(track)
-      return
+    addTracksToQueueEnd([track])
+  }
+
+  // 批量追加只去重和保存一次，保留 B 站分 P 身份。空队列从第一首开始播放。
+  function addTracksToQueueEnd(tracks: TrackInfo[]) {
+    if (!tracks.length) return 0
+    const start = queue.value.length
+    const seen = new Set(queue.value.map(trackPlaybackIdentityKey))
+    const additions = tracks.filter(track => {
+      const key = trackPlaybackIdentityKey(track)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (!additions.length) return 0
+    queue.value.push(...additions)
+    if (!start) {
+      queueIndex.value = 0
+      if (shuffleEnabled.value) rebuildShuffleBag()
+      void play(queue.value[0])
+    } else {
+      if (shuffleEnabled.value) shiftShuffleIndicesForInsert(start, additions.length)
+      savePlayerState()
     }
-    if (!queue.value.some(t => isSameTrackIdentity(t, track))) {
-      queue.value.push(track)
-      if (shuffleEnabled.value) {
-        shuffleBag.push(queue.value.length - 1)
-      }
-    }
-    savePlayerState()
+    return additions.length
   }
 
   // 从队列移除指定索引
@@ -2671,7 +2687,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function handleDownloadedFileRemoved(trackId: string, filePath?: string) {
-    if (!currentTrack.value || currentTrack.value.id !== trackId) return
+    if (!currentTrack.value || downloadKey(currentTrack.value) !== trackId) return
     if (filePath && _currentLoadedFromDownloadPath && _currentLoadedFromDownloadPath !== filePath) return
 
     _currentLoadedFromDownloadPath = null
@@ -2719,14 +2735,14 @@ export const usePlayerStore = defineStore('player', () => {
     progress, interpolatedPositionMs, interpolatedProgress,
     currentTimeFormatted, durationFormatted,
     play, togglePlayPause, pause, resume, seekTo, next, previous,
-    flushPlayerState,
+    flushPlayerState, currentRenderedPosition,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl,
     setLoudnessGain, setEqualizer, setEqualizerPreset, resetAudioEffects,
     applyPersistedSettings,
     startSleepTimer, extendSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue,
     cancelSleepTimer, setSleepTimerFinishCurrentOnExpiry,
-    playAll, playPreservingQueue, shufflePlay, addToQueueNext, addToQueueEnd, removeFromQueue, clearQueue,
+    playAll, playPreservingQueue, playSearchResult, shufflePlay, addToQueueNext, addToQueueEnd, addTracksToQueueEnd, removeFromQueue, clearQueue,
     prefetchPlaybackTracks,
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
     handleDownloadedFileRemoved, replayWithQuality,

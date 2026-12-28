@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url)
 const tauriCli = require.resolve('@tauri-apps/cli/tauri.js')
 const environment = {
   ...process.env,
-  NERI_BUILD_EPOCH: process.env.NERI_BUILD_EPOCH || Math.floor(Date.now() / 1000).toString(),
+  MOV_BUILD_EPOCH: process.env.MOV_BUILD_EPOCH || Math.floor(Date.now() / 1000).toString(),
 }
 
 const child = spawn(process.execPath, [tauriCli, ...process.argv.slice(2)], {

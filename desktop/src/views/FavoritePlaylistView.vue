@@ -1,11 +1,26 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeTrack, usePlayerStore, type TrackInfo } from '@/stores/player'
+import { useToastStore } from '@/stores/toast'
+import {
+  externalVideoLabel,
+  hasExternalVideo,
+  openExternalVideo,
+} from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import { resolveTrackSource } from '@/utils/trackSource'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
@@ -23,6 +38,9 @@ const log = createLogger('favorite-playlist-view')
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
+const trackDownload = useTrackDownload()
+const ws = useMovWorkspaceStore()
+const toast = useToastStore()
 const { t } = useI18n()
 
 const loading = ref(true)
@@ -96,15 +114,40 @@ function closeTrackMenu() {
   trackMenu.value.show = false
 }
 
-const trackMenuItems = computed<ContextMenuItem[]>(() => [
-  createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
-  createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
-])
+const trackMenuItems = computed<ContextMenuItem[]>(() => {
+  const track = trackMenu.value.track
+  return [
+    ...(isNeteaseTrack(track)
+      ? [
+          createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+          createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
+        ]
+      : []),
+    ...(hasExternalVideo(track)
+      ? [createContextMenuItem(externalVideoLabel(track), { id: 'original', icon: 'open_in_new' })]
+      : []),
+    createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
+    createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
+    ...trackDownload.menuItems(track),
+  ]
+})
 
 function handleTrackMenuClick(item: ContextMenuActionItem) {
   const track = trackMenu.value.track
   if (!track) return
   switch (item.id) {
+    case 'download':
+      void trackDownload.activate(track)
+      break
+    case 'view-album':
+      void openNeteaseTrackAlbum(track, router, ws, toast)
+      break
+    case 'view-artist':
+      void openNeteaseTrackArtist(track, router, ws, toast)
+      break
+    case 'original':
+      void openExternalVideo(track)
+      break
     case 'play-next':
       player.addToQueueNext(track)
       break
@@ -173,7 +216,7 @@ onMounted(load)
           class="track-item"
           :class="{ active: player.currentTrack?.id === track.id }"
           :data-track-key="track.id"
-          @click="playTrack(index)"
+          v-bind="trackRowBindings(() => playTrack(index))"
           @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
         >
           <div class="track-cover">
@@ -182,7 +225,10 @@ onMounted(load)
             <MovSourceMark :source="resolveTrackSource(track)" badge />
           </div>
           <div class="track-info">
-            <div class="track-title">{{ track.title }}</div>
+            <div class="track-title-row">
+              <span class="track-title">{{ track.title }}</span>
+              <NeteaseVipBadge :track="track" />
+            </div>
             <div class="track-meta">{{ track.artist }}</div>
           </div>
           <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
@@ -216,6 +262,17 @@ onMounted(load)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .track-title {
+    min-width: 0;
+  }
 }
 
 .fav-summary {

@@ -223,3 +223,15 @@ html.light-theme input[type='range'].mov-range::-webkit-slider-runnable-track {
     color: #f28b82;
   }
 }
+
+#mov-content [data-track-row] {
+  user-select: none;
+  &:focus {
+    outline: none;
+    background: var(--mov-tint);
+  }
+  &:focus-visible {
+    outline: 1px solid var(--mov-gold);
+    outline-offset: -1px;
+  }
+}

@@ -394,7 +394,7 @@ mod tests {
     fn room_join_credentials_use_the_android_wire_contract() {
         let request = LtJoinRoomRequest {
             user_uuid: "user-1".into(),
-            nickname: "Neri".into(),
+            nickname: "Mov".into(),
             member_secret: Some("member-secret".into()),
             join_secret: Some("join-secret".into()),
         };

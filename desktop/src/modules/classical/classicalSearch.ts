@@ -906,6 +906,7 @@ export interface ClassicalSearchIndex {
   dictionary: ClassicalDictionary | null
 }
 
+const conceptTables = new WeakMap<object, Omit<ClassicalSearchIndex, "dictionary">>()
 const indexCache = new WeakMap<CompiledClassicalCatalog, ClassicalSearchIndex>()
 let fallbackIndex: ClassicalSearchIndex | null = null
 
@@ -923,6 +924,13 @@ export function getClassicalSearchIndex(compiled: CompiledClassicalCatalog | nul
   if (compiled) {
     const cached = indexCache.get(compiled)
     if (cached) return cached
+    // The full dictionary reuses the same bootstrap concepts but has more aliases.
+    const shared = conceptTables.get(compiled.raw)
+    if (shared) {
+      const index = { ...shared, dictionary: compiled.dictionary }
+      indexCache.set(compiled, index)
+      return index
+    }
   } else if (fallbackIndex) {
     return fallbackIndex
   }
@@ -1113,8 +1121,11 @@ export function getClassicalSearchIndex(compiled: CompiledClassicalCatalog | nul
     coreComposerKeys,
     dictionary: compiled?.dictionary ?? null,
   }
-  if (compiled) indexCache.set(compiled, built)
-  else fallbackIndex = built
+  if (compiled) {
+    indexCache.set(compiled, built)
+    const { dictionary: _, ...tables } = built
+    if (compiled.raw) conceptTables.set(compiled.raw, tables)
+  } else fallbackIndex = built
   return built
 }
 
@@ -1282,6 +1293,13 @@ export function matchesClassicalTrackQuery(
   const trimmed = rawQuery.trim()
   if (!trimmed) return true
 
+  return compileTrackQuery(trimmed, compiled)(trackSearchText(track, display, extraTexts))
+}
+
+export function trackSearchText(
+  track: TrackInfo, display: ClassicalDisplayFields | null,
+  extraTexts: Array<string | null | undefined>,
+): string {
   const enDisplay = display ? applyMetadataLanguage(display, 'en') : null
   const zhDisplay = display ? applyMetadataLanguage(display, 'zh') : null
   const parentTitle = extractVideoTitle(track)
@@ -1306,33 +1324,24 @@ export function matchesClassicalTrackQuery(
     ...extraTexts,
   ].filter((s): s is string => Boolean(s && s.trim()))
 
-  const joinedNorm = normalizeCatalogKey(haystackParts.join(' '))
-  const wholeQueryNorm = normalizeCatalogKey(trimmed)
-  if (wholeQueryNorm && joinedNorm.includes(wholeQueryNorm)) return true
+  return normalizeCatalogKey(haystackParts.join(' '))
+}
 
+export function compileTrackQuery(query: string, compiled: CompiledClassicalCatalog | null) {
+  const trimmed = query.trim()
+  const whole = normalizeCatalogKey(trimmed)
   const expanded = expandChineseShorthands(trimmed)
   const tokens = splitSmartTokens(expanded)
-  if (tokens.length === 0) return true
-
+  if (!tokens.length) return (_text: string) => true
   const index = getClassicalSearchIndex(compiled)
-
-  if (tokens.length >= 2) {
-    const wholeConcepts = findConceptsForToken(expanded, index)
-    if (wholeConcepts.length > 0) {
-      for (const c of wholeConcepts) {
-        for (const k of c.keys) {
-          if (k.length >= 2 && joinedNorm.includes(k)) return true
-        }
-      }
-    }
-  }
-
-  for (const token of tokens) {
-    const eqKeys = tokenEquivalenceKeys(token, tokens, index)
-    const hit = eqKeys.some(k => k.length >= 1 && joinedNorm.includes(k))
-    if (!hit) return false
-  }
-  return true
+  const phrases = tokens.length >= 2
+    ? findConceptsForToken(expanded, index).flatMap(c => [...c.keys].filter(k => k.length >= 2))
+    : []
+  const groups = tokens.map(token => tokenEquivalenceKeys(token, tokens, index).filter(Boolean))
+  return (text: string) =>
+    (!!whole && text.includes(whole)) ||
+    phrases.some(k => text.includes(k)) ||
+    groups.every(keys => keys.some(k => text.includes(k)))
 }
 
 // --- Canonical Work Resolution & Clean Title Helpers ---

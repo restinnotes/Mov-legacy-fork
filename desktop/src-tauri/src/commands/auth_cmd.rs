@@ -407,6 +407,45 @@ async fn poll_webview_cookies(
     }
 }
 
+#[tauri::command]
+pub async fn login_qq(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
+    let label = "qq-login";
+    let window = WebviewWindowBuilder::new(
+        &app, label, WebviewUrl::External("https://y.qq.com/".parse().unwrap()),
+    )
+    .title("Mov. · QQ Music")
+    .on_page_load(|window, payload| {
+        if payload.url().origin().ascii_serialization() == "https://y.qq.com"
+            && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+        {
+            let _ = window.eval(
+                "if (location.origin === 'https://y.qq.com') document.querySelector('.top_login__link.js_login, .top_login__link')?.click()",
+            );
+        }
+    })
+    .inner_size(1080.0, 760.0)
+    .incognito(true)
+    .center()
+    .build()
+    .map_err(|e| AppError::Other(e.to_string()))?;
+    let close = track_login_window_close(&window);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let entries = read_webview_cookies(&window, &["https://y.qq.com/", "https://u.y.qq.com/"]);
+        let has_id = ["musicid", "uin", "wxuin"].iter().any(|name| has_login_cookie(&entries, name));
+        if has_id && (has_login_cookie(&entries, "qqmusic_key") || has_login_cookie(&entries, "qm_keyst")) {
+            let raw = entries.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; ");
+            let _ = window.destroy();
+            return crate::api::qq::protocol::import(&state.qq(), &raw).await;
+        }
+        if close.load(Ordering::Acquire) || tokio::time::Instant::now() > deadline {
+            let _ = window.destroy();
+            return Err(AppError::Other("QQ login cancelled".into()));
+        }
+    }
+}
+
 /// 网易云登录
 #[tauri::command]
 pub async fn login_netease(app: AppHandle, state: State<'_, AppState>) -> AppResult<AuthInfo> {
@@ -416,7 +455,7 @@ pub async fn login_netease(app: AppHandle, state: State<'_, AppState>) -> AppRes
         label,
         WebviewUrl::External("https://music.163.com/#/login".parse().unwrap()),
     )
-    .title("NeriPlayer - 网易云音乐登录")
+    .title("Mov. - 网易云音乐登录")
     .inner_size(420.0, 600.0)
     .center()
     .build()
@@ -483,7 +522,7 @@ pub async fn login_bilibili(app: AppHandle, state: State<'_, AppState>) -> AppRe
         label,
         WebviewUrl::External("https://passport.bilibili.com/login".parse().unwrap()),
     )
-    .title("NeriPlayer - 哔哩哔哩登录")
+    .title("Mov. - 哔哩哔哩登录")
     .inner_size(420.0, 600.0)
     .center()
     .user_agent(BILIBILI_LOGIN_USER_AGENT)
@@ -566,7 +605,7 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
         label,
         WebviewUrl::External(login_url.parse().unwrap()),
     )
-    .title("NeriPlayer - YouTube Music Login")
+    .title("Mov. - YouTube Music Login")
     .inner_size(480.0, 680.0)
     .center()
     .build()

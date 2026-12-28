@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
 import { useHistoryStore } from '@/stores/history'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -10,13 +10,20 @@ import { useLikedSongsStore } from '@/stores/likedSongs'
 import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { useToastStore } from '@/stores/toast'
 import { useClassicalCatalogStore, getObservedBiliEvidence } from '@/stores/classicalCatalog'
-import { extractTrackCid, extractVideoTitle, trackPlaybackIdentityKey } from '@/modules/playback/biliParts'
+import { extractTrackBvid, extractTrackCid, extractVideoTitle, trackPlaybackIdentityKey } from '@/modules/playback/biliParts'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
+import MovRecordingActions from '@/components/mov/MovRecordingActions.vue'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
+import { resolveTrackSource } from '@/utils/trackSource'
 import { formatTrackDuration } from '@/utils/timeFormat'
 import {
-  buildSmartPlaylistTopics,
+  prepareSmartSources,
+  sortSmartTopics,
   formatTopicDisplayLabel,
   formatTopicPlaylistTitle,
   formatTopicSearchQuery,
@@ -28,6 +35,7 @@ import {
 } from '@/modules/classical/smartPlaylists'
 import { classicalRecordingCredit, classicalRecordingRowText } from '@/modules/classical/presentation'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import MovIcon from '@/components/mov/MovIcon.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
 
@@ -36,6 +44,7 @@ const history = useHistoryStore()
 const player = usePlayerStore()
 const likes = useLikedSongsStore()
 const ws = useMovWorkspaceStore()
+const recordingActions = ref<InstanceType<typeof MovRecordingActions> | null>(null)
 const toast = useToastStore()
 const classical = useClassicalCatalogStore()
 const route = useRoute()
@@ -64,6 +73,7 @@ onMounted(async () => {
 })
 
 watch(() => route.query.topic, () => {
+  recordingActions.value?.cancel()
   detailSearch.value = ''
 })
 
@@ -71,17 +81,16 @@ const mergedSources = computed<ListeningTrackItem[]>(() =>
   mergeListeningSources(stats.summaries.all.items, history.entries),
 )
 
-const allTopics = computed<SmartPlaylistTopic[]>(() => {
+const smartSources = computed(() => {
   void classical.evidenceGeneration
+  return classical.compiled ? prepareSmartSources(mergedSources.value, classical.compiled, getObservedBiliEvidence) : null
+})
+
+const allTopics = computed<SmartPlaylistTopic[]>(() => {
   const sources = mergedSources.value
   if (!sources.length) return []
-  if (classical.compiled) {
-    const classicalTopics = buildSmartPlaylistTopics(
-      sources,
-      classical.compiled,
-      sortMode.value,
-      getObservedBiliEvidence,
-    )
+  if (smartSources.value) {
+    const classicalTopics = sortSmartTopics(smartSources.value, sortMode.value)
     if (classicalTopics.length > 0) return classicalTopics
   }
   // 兜底：若听歌记录全为非古典曲目（或词典未命中），按收听频次整理，保证不空白
@@ -267,18 +276,13 @@ function playTrackFromDetail(track: TrackInfo) {
   player.playAll(rows, track.id, track.playlistKey, extractTrackCid(track))
 }
 
-function queueNext(track: TrackInfo) {
-  player.addToQueueNext(track)
-  toast.show(`已设为下一首播放：${track.title}`)
-}
-
-function openExternalSource(track: TrackInfo) {
-  if (hasOriginal(track)) {
-    void openOriginal(track)
-    return
+function activateDetail(track: TrackInfo) {
+  if (extractTrackBvid(track) && !extractTrackCid(track)) {
+    void recordingActions.value?.activate(track)
+  } else {
+    recordingActions.value?.cancel()
+    playTrackFromDetail(track)
   }
-  const yt = resolveYouTubeWatchUrl(track)
-  if (yt) void openUrl(yt).catch(() => {})
 }
 
 function searchTopicInExplore(topic: SmartPlaylistTopic) {
@@ -376,7 +380,7 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
             <button
               class="ghost-btn"
               :class="{ saved: isTopicSaved(selectedTopic) }"
-              :title="isTopicSaved(selectedTopic) ? '点击取消收藏并移除该本地歌单' : '保存为本地歌单'"
+              :title="isTopicSaved(selectedTopic) ? '点击取消收藏并移除该Mov. 歌单' : '保存为Mov. 歌单'"
               :disabled="savingKeys.has(selectedTopic.key)"
               @click="saveTopicAsPlaylist(selectedTopic)"
             >
@@ -409,8 +413,9 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
           :key="item.canonicalKey"
           class="track-row"
           :class="{ playing: player.currentTrack && trackPlaybackIdentityKey(player.currentTrack) === trackPlaybackIdentityKey(item.track) }"
-          @click="playTrackFromDetail(item.track)"
-          @contextmenu.prevent="ws.openOriginalTitleDialog(item.track)"
+          v-bind="trackRowBindings(() => activateDetail(item.track))"
+          @pointerdown.left="recordingActions?.prepare(extractTrackCid(item.track) ? null : extractTrackBvid(item.track))"
+          @contextmenu.prevent="recordingActions?.openMenu($event, item.track)"
         >
           <div class="row-cover">
             <BilibiliCoverImage v-if="item.track.coverUrl" :src="toBiliThumb(item.track.coverUrl)" loading="lazy">
@@ -421,7 +426,10 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
           </div>
 
           <div class="row-info">
-            <div class="row-title mov-trunc" :title="item.track.title">{{ smartTrackDisplay(item).title }}</div>
+            <div class="row-title-line">
+              <span class="row-title mov-trunc" :title="item.track.title">{{ smartTrackDisplay(item).title }}</span>
+              <NeteaseVipBadge :track="item.track" />
+            </div>
             <div class="row-meta mov-trunc" :title="smartTrackDisplay(item).meta">{{ smartTrackDisplay(item).meta }}</div>
           </div>
 
@@ -429,26 +437,23 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
 
           <div class="row-ops">
             <button
+              v-if="isNeteaseTrack(item.track)"
               class="op-btn"
-              title="查看原标题"
-              @click.stop="ws.openOriginalTitleDialog(item.track)"
+              title="查看专辑"
+              @click.stop="openNeteaseTrackAlbum(item.track, router, ws, toast)"
             >
-              <MovIcon name="info" :size="15" />
+              <MovIcon name="album" :size="15" />
             </button>
             <button
-              v-if="hasOriginal(item.track) || resolveYouTubeWatchUrl(item.track)"
-              class="mov-clip-link mini"
-              :title="hasOriginal(item.track) ? '打开 B 站原视频' : '打开 YouTube 原视频'"
-              @click.stop="openExternalSource(item.track)"
+              v-if="isNeteaseTrack(item.track)"
+              class="op-btn"
+              title="查看歌手"
+              @click.stop="openNeteaseTrackArtist(item.track, router, ws, toast)"
             >
-              <MovIcon name="out" :size="15" />
+              <MovIcon name="artist" :size="15" />
             </button>
-            <button class="op-btn" title="下一首播放" @click.stop="queueNext(item.track)">
-              <MovIcon name="queue" :size="15" />
-            </button>
-            <button class="op-btn" title="收藏到歌单" @click.stop="ws.openSaveDialog(item.track)">
-              <MovIcon name="addlist" :size="15" />
-            </button>
+            <MovRowMenu :busy="!!recordingActions?.pending && recordingActions.pending === extractTrackBvid(item.track)"
+              @open="recordingActions?.openMenu($event, item.track)" />
             <button
               class="op-btn"
               :class="{ on: likes.isTrackLiked(item.track) }"
@@ -551,7 +556,7 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
             <button
               class="op-btn"
               :class="{ on: isTopicSaved(topic) }"
-              :title="isTopicSaved(topic) ? '取消收藏歌单' : '保存为本地歌单'"
+              :title="isTopicSaved(topic) ? '取消收藏歌单' : '保存为Mov. 歌单'"
               :disabled="savingKeys.has(topic.key)"
               @click.stop="saveTopicAsPlaylist(topic)"
             >
@@ -562,6 +567,7 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
         </div>
       </div>
     </template>
+    <MovRecordingActions ref="recordingActions" :play-single="playTrackFromDetail" />
   </div>
 </template>
 
@@ -787,6 +793,13 @@ const isBusy = computed(() => (stats.loading || catalogLoading.value) && allTopi
 .topic-info,
 .row-info {
   flex: 1;
+  min-width: 0;
+}
+
+.row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 

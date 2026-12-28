@@ -104,6 +104,7 @@ fn render_download_filename(
         .unwrap_or(DEFAULT_DOWNLOAD_NAME_TEMPLATE);
     // audioId = 去平台前缀的 id；subAudioId = bilibili album 中的 cid（"Bilibili|<cid>"）
     let audio_id = track_id.split_once(':').map(|(_, r)| r).unwrap_or(track_id);
+    let audio_id = audio_id.split_once(":cid:").map_or(audio_id, |(id, _)| id);
     let sub_audio_id = album
         .strip_prefix("Bilibili|")
         .map(|s| s.split('|').next().unwrap_or(s))
@@ -381,7 +382,7 @@ pub async fn set_download_dir(path: String) -> AppResult<String> {
             .map_err(|e| AppError::Other(format!("Cannot create directory: {}", e)))?;
     }
     // 验证可写：创建临时文件再删除
-    let test_file = p.join(".neri_write_test");
+    let test_file = p.join(".mov_write_test");
     std::fs::write(&test_file, b"test")
         .map_err(|_| AppError::Other("Directory is not writable".into()))?;
     let _ = std::fs::remove_file(&test_file);
@@ -480,6 +481,24 @@ fn reserve_download_path(
     }
 }
 
+// A legacy whole-video download is only a known part if its album includes a CID.
+// The file path stays unchanged. Reopening the same manifest must be idempotent.
+fn upgrade_download_id(id: &mut String, album: &str) {
+    if !id.starts_with("bilibili:") || id.contains(":cid:") {
+        return;
+    }
+    let Some((source, rest)) = album.split_once('|') else { return };
+    if !source.eq_ignore_ascii_case("bilibili") {
+        return;
+    }
+    let raw = rest.split('|').next().unwrap_or_default();
+    if raw.bytes().all(|c| c.is_ascii_digit()) {
+        if let Ok(cid @ 1..=9_007_199_254_740_991) = raw.parse::<u64>() {
+            id.push_str(&format!(":cid:{cid}"));
+        }
+    }
+}
+
 /// 读取 manifest
 fn read_manifest(app: &AppHandle) -> AppResult<Vec<DownloadedTrack>> {
     let path = manifest_path(app)?;
@@ -488,7 +507,12 @@ fn read_manifest(app: &AppHandle) -> AppResult<Vec<DownloadedTrack>> {
     }
     let data = std::fs::read_to_string(&path)?;
     match serde_json::from_str::<Vec<DownloadedTrack>>(&data) {
-        Ok(tracks) => Ok(tracks),
+        Ok(mut tracks) => {
+            for t in &mut tracks {
+                upgrade_download_id(&mut t.id, &t.album);
+            }
+            Ok(tracks)
+        },
         Err(e) => {
             // manifest 解析失败不能静默当空表：后续任一次 write_manifest 会用空表覆盖，
             // 全部历史下载记录永久丢失。隔离损坏文件后返回错误，保留磁盘上的原始现场（DL-6）
@@ -1209,6 +1233,21 @@ pub async fn reveal_file(path: String) -> AppResult<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_downloads_only_gain_a_known_part_once() {
+        let mut id = String::from("bilibili:BV1Q4y1x7x9z");
+        for album in ["Bilibili||BV1Q4y1x7x9z", "Bilibili|0", "Bilibili|N/A", "Other|101"] {
+            upgrade_download_id(&mut id, album);
+            assert_eq!(id, "bilibili:BV1Q4y1x7x9z");
+        }
+        upgrade_download_id(&mut id, "Bilibili|101|BV1Q4y1x7x9z|Concert");
+        upgrade_download_id(&mut id, "Bilibili|101");
+        assert_eq!(id, "bilibili:BV1Q4y1x7x9z:cid:101");
+        let mut other = String::from("netease:123");
+        upgrade_download_id(&mut other, "Bilibili|101");
+        assert_eq!(other, "netease:123");
+    }
+
     /// 非法字符、控制字符替换为下划线，键盘可见字符原样保留
     #[test]
     fn sanitize_replaces_illegal_and_control_chars() {
@@ -1259,7 +1298,7 @@ mod tests {
     /// 超 1 小时的下载标记会被清扫，新鲜标记与正常文件保留
     #[test]
     fn stale_download_markers_are_swept_but_fresh_ones_kept() {
-        let dir = std::env::temp_dir().join(format!("neri-part-sweep-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-part-sweep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("old.mp3.part");
         let stale_reserve = dir.join("old.flac.reserve");
@@ -1308,7 +1347,7 @@ mod tests {
 
     #[test]
     fn sidecars_are_scoped_to_full_audio_name_when_stems_collide() {
-        let dir = std::env::temp_dir().join(format!("neri-sidecar-scope-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-sidecar-scope-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let m4a = dir.join("Song.m4a");
         let flac = dir.join("Song.flac");
@@ -1326,7 +1365,7 @@ mod tests {
 
     #[test]
     fn reserve_download_path_is_atomic_and_collision_safe() {
-        let dir = std::env::temp_dir().join(format!("neri-reserve-path-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mov-reserve-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let (first, first_reserve) = reserve_download_path(&dir, "Song", "m4a").unwrap();

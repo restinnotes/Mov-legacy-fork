@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { trackRowBindings } from '@/modules/playback/trackRow'
+import { downloadKey, platformTrackId } from '@/modules/download/identity'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import { useDownloadStore, type ActiveDownloadTask, type DownloadedTrack } from '@/stores/download'
-import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { displayAlbum, usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
@@ -199,7 +201,7 @@ function activeDownloadProgressText(task: ActiveDownloadTask) {
 
 function downloadToTrack(track: DownloadedTrack): TrackInfo {
   return {
-    id: track.id,
+    id: platformTrackId(track.id),
     title: track.title,
     artist: track.artist,
     album: track.album || '',
@@ -210,7 +212,7 @@ function downloadToTrack(track: DownloadedTrack): TrackInfo {
 }
 
 function isTrackInUse(track: DownloadedTrack | null | undefined) {
-  return !!track && player.isPlayingFromDownload && player.currentTrack?.id === track.id
+  return !!track && player.isPlayingFromDownload && (!!player.currentTrack && downloadKey(player.currentTrack) === track.id)
 }
 
 function playDownloadedTrack(track: DownloadedTrack) {
@@ -495,10 +497,10 @@ function progressWidth(task: ActiveDownloadTask) {
           class="download-row"
           :class="{
             selected: selectedIds.has(track.id),
-            playing: player.currentTrack?.id === track.id,
+            playing: (!!player.currentTrack && downloadKey(player.currentTrack) === track.id),
             disabled: isTrackInUse(track),
           }"
-          @click="playDownloadedTrack(track)"
+          v-bind="trackRowBindings(() => playDownloadedTrack(track), selectionMode)"
           @contextmenu.prevent.stop="handleDownloadedRowContextMenu($event, track)"
         >
           <button v-if="selectionMode" class="select-dot" :disabled="isTrackInUse(track)" @click.stop="toggleSelected(track.id)">
@@ -508,12 +510,11 @@ function progressWidth(task: ActiveDownloadTask) {
           <div class="cover-box">
             <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy" />
             <span v-else class="material-symbols-rounded filled">music_note</span>
-            <div class="play-overlay"><span class="material-symbols-rounded">play_arrow</span></div>
           </div>
 
           <div class="track-info">
             <div class="track-title">{{ track.title }}</div>
-            <div class="track-meta">{{ track.artist || '—' }}<template v-if="track.album"> · {{ track.album }}</template></div>
+            <div class="track-meta">{{ track.artist || '—' }}<template v-if="track.album"> · {{ displayAlbum(track.album) }}</template></div>
           </div>
 
           <div class="track-source">{{ sourceLabel(track.source) }}</div>
@@ -754,20 +755,6 @@ function progressWidth(task: ActiveDownloadTask) {
   }
 }
 
-.play-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.38);
-  opacity: 0;
-  transition: opacity var(--duration-short);
-
-  .material-symbols-rounded { color: white; }
-  .download-row:hover & { opacity: 1; }
-}
-
 .track-info {
   flex: 1;
   min-width: 0;
@@ -799,6 +786,7 @@ function progressWidth(task: ActiveDownloadTask) {
   transition: opacity var(--duration-short);
   flex-shrink: 0;
 
+  .download-row:focus-within &,
   .download-row:hover &,
   .download-row.selected & { opacity: 1; }
 }
@@ -1069,6 +1057,7 @@ function progressWidth(task: ActiveDownloadTask) {
 }
 
 @media (max-width: 980px) {
+  .track-date { display: none; }
   .downloads-header,
   .downloads-toolbar {
     align-items: flex-start;

@@ -1,3 +1,4 @@
+import { extractTrackCid } from '../sourceInspector/identity.ts'
 export interface PlaybackStateTrackIdentity {
   id: string
   playlistKey?: string
@@ -7,6 +8,7 @@ export interface PersistedPlaybackQueue<T> {
   queue: T[]
   queueIndex: number
   hasPlaybackSession: boolean
+  currentTrackCid?: number
   currentTrackId?: string
   currentTrackPlaylistKey?: string
 }
@@ -38,6 +40,7 @@ export function buildPersistedPlaybackQueue<T extends PlaybackStateTrackIdentity
     queue: persistedQueue,
     queueIndex: persistedIndex,
     hasPlaybackSession: currentTrack !== null,
+    ...(extractTrackCid(currentTrack) ? { currentTrackCid: extractTrackCid(currentTrack)! } : {}),
     currentTrackId: currentTrack?.id,
     currentTrackPlaylistKey: currentTrack?.playlistKey,
   }
@@ -51,6 +54,7 @@ export function restorePersistedPlaybackQueue<T extends PlaybackStateTrackIdenti
   currentTrackPlaylistKey: unknown,
   normalizeTrack: (raw: unknown) => T,
   canRestoreTrack: (track: T) => boolean,
+  currentTrackCid?: number,
 ): RestoredPlaybackQueue<T> {
   let retainedSlot = -1
   let retainedCount = 0
@@ -96,7 +100,9 @@ export function restorePersistedPlaybackQueue<T extends PlaybackStateTrackIdenti
     }
   }
 
-  const restoredTrackIndex = findTrackIndex(
+  const partIndex = currentTrackCid ? queue.findIndex(track =>
+    track.id === currentTrackId && extractTrackCid(track) === currentTrackCid) : -1
+  const restoredTrackIndex = partIndex >= 0 ? partIndex : findTrackIndex(
     queue,
     typeof currentTrackId === 'string' ? currentTrackId : '',
     typeof currentTrackPlaylistKey === 'string' ? currentTrackPlaylistKey : '',
@@ -107,7 +113,7 @@ export function restorePersistedPlaybackQueue<T extends PlaybackStateTrackIdenti
   // A submission's parts share a track id. Prefer the checked saved slot,
   // adjusted for files no longer present, rather than the first matching id.
   const slot = queue[retainedSlot]
-  const correctSlot = slot && (!currentTrackId || slot.id === currentTrackId)
+  const correctSlot = slot && (!currentTrackCid || extractTrackCid(slot) === currentTrackCid) && (!currentTrackId || slot.id === currentTrackId)
     && (!currentTrackPlaylistKey || slot.playlistKey === currentTrackPlaylistKey)
   const queueIndex = correctSlot ? retainedSlot : restoredTrackIndex >= 0 ? restoredTrackIndex : fallbackIndex
   const currentTrack = queue[queueIndex] ?? null

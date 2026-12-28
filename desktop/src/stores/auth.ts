@@ -7,7 +7,7 @@ import i18n from '@/i18n'
 import { createLogger } from '@/utils/logger'
 
 /// 登录态变化事件：库页等已挂载页面据此重新拉取平台数据
-export const AUTH_CHANGED_EVENT = 'neri:auth-changed'
+export const AUTH_CHANGED_EVENT = 'mov:auth-changed'
 
 const log = createLogger('auth')
 

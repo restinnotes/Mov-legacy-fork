@@ -122,16 +122,13 @@ mod encrypted_secret_storage {
             TEST_ROOT
                 .get_or_init(|| {
                     std::env::temp_dir()
-                        .join(format!("neri-secure-store-test-{}", std::process::id()))
+                        .join(format!("mov-secure-store-test-{}", std::process::id()))
                 })
                 .clone()
         }
         #[cfg(not(test))]
         {
-            let mut path = dirs_next::data_dir().unwrap_or_else(|| PathBuf::from("."));
-            path.push("NeriPlayer");
-            path.push("secure");
-            path
+            crate::fsutil::user_data_dir().join("secure")
         }
     }
 

@@ -142,13 +142,13 @@ fn merge_continuation_items(root: &mut Value, next: &Value) {
 
     // 兜底: 把 continuation 结果挂到根上, 供前端深搜
     if let Some(obj) = root.as_object_mut() {
-        match obj.get_mut("_neriMergedContinuationItems") {
+        match obj.get_mut("_movMergedContinuationItems") {
             Some(Value::Array(existing)) => {
                 existing.extend(next_items);
             }
             _ => {
                 obj.insert(
-                    "_neriMergedContinuationItems".into(),
+                    "_movMergedContinuationItems".into(),
                     json!(next_items),
                 );
             }

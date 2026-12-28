@@ -1,6 +1,9 @@
-use crate::error::AppResult;
+use crate::api::netease::client::NeteaseArtistRef;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use chrono::{DateTime, Datelike, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use tauri::State;
 
 #[derive(Debug, Serialize)]
@@ -9,6 +12,12 @@ pub struct SearchResult {
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artists_meta: Option<Vec<NeteaseArtistRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fee: Option<i64>,
     pub duration_ms: u64,
     pub source: String,
     pub cover_url: Option<String>,
@@ -65,6 +74,9 @@ async fn search_netease(query: &str, state: &State<'_, AppState>) -> AppResult<V
             title: r.name,
             artist: r.artists.join(" / "),
             album: r.album,
+            album_id: r.album_id,
+            artists_meta: (!r.artist_refs.is_empty()).then_some(r.artist_refs),
+            fee: r.fee,
             duration_ms: r.duration_ms,
             source: "netease".into(),
             cover_url: r.cover_url,
@@ -76,6 +88,103 @@ async fn search_netease(query: &str, state: &State<'_, AppState>) -> AppResult<V
         .collect())
 }
 
+#[derive(Debug, Serialize)]
+struct NeteaseAlbumResult {
+    id: u64,
+    name: String,
+    artist: String,
+    cover_url: Option<String>,
+    track_count: u64,
+    year: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NeteaseAlbumPage {
+    items: Vec<NeteaseAlbumResult>,
+    next_offset: Option<u32>,
+}
+
+const ALBUM_PAGE_SIZE: u32 = 30;
+
+#[tauri::command]
+pub async fn search_netease_albums(
+    query: String,
+    offset: u32,
+    state: State<'_, AppState>,
+) -> AppResult<NeteaseAlbumPage> {
+    let body = state
+        .netease()
+        .search_albums(&query, ALBUM_PAGE_SIZE, offset)
+        .await?;
+    parse_album_page(&body["result"], offset)
+}
+
+fn parse_album_page(result: &Value, offset: u32) -> AppResult<NeteaseAlbumPage> {
+    let total = result["albumCount"].as_u64();
+    let rows = match result["albums"].as_array() {
+        Some(rows) => rows.as_slice(),
+        None if total == Some(0) && result["albums"].is_null() => &[],
+        None => return Err(AppError::Api("Missing NetEase album results".into())),
+    };
+    let items: Vec<_> = rows.iter().filter_map(parse_album).collect();
+    if !rows.is_empty() && items.is_empty() {
+        return Err(AppError::Api("Invalid NetEase album results".into()));
+    }
+    let next_offset = offset.checked_add(rows.len() as u32).filter(|&next| {
+        next > offset
+            && total.map_or(rows.len() >= ALBUM_PAGE_SIZE as usize, |n| {
+                u64::from(next) < n
+            })
+    });
+    Ok(NeteaseAlbumPage { items, next_offset })
+}
+
+fn parse_album(row: &Value) -> Option<NeteaseAlbumResult> {
+    let id = row["id"].as_u64().filter(|&id| id > 0)?;
+    let name = row["name"].as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut artists = Vec::new();
+    for artist in row["artists"].as_array().into_iter().flatten() {
+        if let Some(name) = artist["name"].as_str().map(str::trim) {
+            if !name.is_empty() && !artists.contains(&name) {
+                artists.push(name);
+            }
+        }
+    }
+    let artist = if artists.is_empty() {
+        row["artist"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    } else {
+        artists.join(" / ")
+    };
+    // 网易云发行日期按北京时间取年，避免元旦发行的专辑落到上一年。
+    let year = row["publishTime"]
+        .as_i64()
+        .filter(|&ms| ms != 0)
+        .and_then(|ms| ms.checked_add(8 * 3_600_000))
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|date| date.year());
+    Some(NeteaseAlbumResult {
+        id,
+        name: name.to_owned(),
+        artist,
+        cover_url: row["picUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.replacen("http://", "https://", 1)),
+        track_count: row["size"]
+            .as_u64()
+            .or_else(|| row["trackCount"].as_u64())
+            .unwrap_or(0),
+        year,
+    })
+}
+
 async fn search_qq(
     query: &str,
     state: &State<'_, AppState>,
@@ -83,7 +192,7 @@ async fn search_qq(
 ) -> AppResult<Vec<SearchResult>> {
     let client = state.qq();
     let mut songs = client.search(query, 1, 20).await?;
-    songs.truncate(12);
+    if include_lyrics { songs.truncate(12); }
 
     let mut results = Vec::with_capacity(songs.len());
     for song in songs {
@@ -122,6 +231,9 @@ async fn search_qq(
             title: song.song_name,
             artist: song.artists.join(" / "),
             album: song.album_name,
+            album_id: None,
+            artists_meta: None,
+            fee: Some(song.fee),
             duration_ms: song.duration_ms,
             source: "qq".into(),
             cover_url,
@@ -136,12 +248,33 @@ async fn search_qq(
 }
 
 async fn search_bilibili(query: &str, state: &State<'_, AppState>) -> AppResult<Vec<SearchResult>> {
-    let client = state.bilibili();
-    let resp = client.search(query).await?;
+    let resp = state.bilibili().search(query, 1).await?;
+    Ok(parse_bilibili_page(&resp["data"], 1).items)
+}
 
-    let results = resp["data"]["result"]
+#[derive(Debug, Serialize)]
+pub struct BilibiliSearchPage {
+    items: Vec<SearchResult>,
+    next_page: Option<u64>,
+}
+
+#[tauri::command]
+pub async fn search_bilibili_page(
+    query: String,
+    page: u64,
+    state: State<'_, AppState>,
+) -> AppResult<BilibiliSearchPage> {
+    let page = page.max(1);
+    let resp = state.bilibili().search(&query, page).await?;
+    Ok(parse_bilibili_page(&resp["data"], page))
+}
+
+fn parse_bilibili_page(data: &serde_json::Value, page: u64) -> BilibiliSearchPage {
+    let rows = data["result"]
         .as_array()
-        .unwrap_or(&Vec::new())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let items: Vec<_> = rows
         .iter()
         .filter_map(|item| {
             let bvid = item["bvid"].as_str()?;
@@ -187,6 +320,9 @@ async fn search_bilibili(query: &str, state: &State<'_, AppState>) -> AppResult<
                 title,
                 artist: author,
                 album: String::new(),
+                album_id: None,
+                artists_meta: None,
+                fee: None,
                 duration_ms: duration,
                 source: "bilibili".into(),
                 cover_url: cover,
@@ -198,7 +334,22 @@ async fn search_bilibili(query: &str, state: &State<'_, AppState>) -> AppResult<
         })
         .collect();
 
-    Ok(results)
+    let page_size = data["pagesize"]
+        .as_u64()
+        .filter(|&size| size > 0)
+        .unwrap_or(20);
+    let has_more = match (data["numPages"].as_u64(), data["numResults"].as_u64()) {
+        (Some(pages), _) => page < pages,
+        (_, Some(total)) => page < total.div_ceil(page_size),
+        _ => rows.len() as u64 >= page_size,
+    };
+    let received_page = data["page"].as_u64().unwrap_or(page);
+    let next_page = if has_more && !items.is_empty() && received_page == page {
+        page.checked_add(1)
+    } else {
+        None
+    };
+    BilibiliSearchPage { items, next_page }
 }
 
 async fn search_youtube(query: &str, state: &State<'_, AppState>) -> AppResult<Vec<SearchResult>> {
@@ -212,6 +363,9 @@ async fn search_youtube(query: &str, state: &State<'_, AppState>) -> AppResult<V
             title: item.title,
             artist: item.artist,
             album: item.album,
+            album_id: None,
+            artists_meta: None,
+            fee: None,
             duration_ms: item.duration_ms,
             source: "youtube".into(),
             cover_url: item.thumbnail_url.map(|u| upgrade_youtube_thumbnail_url(&u)),
@@ -234,6 +388,9 @@ async fn search_lrclib(query: &str, state: &State<'_, AppState>) -> AppResult<Ve
             title: r.track_name,
             artist: r.artist_name,
             album: String::new(),
+            album_id: None,
+            artists_meta: None,
+            fee: None,
             duration_ms: (r.duration * 1000.0) as u64,
             source: "lrclib".into(),
             cover_url: None,
@@ -295,6 +452,69 @@ fn is_google_image_host(url: &str) -> bool {
                 || url.contains("yt3.ggpht.com")
                 || url.contains("ggpht.com")
         }
+    }
+}
+
+#[cfg(test)]
+mod album_search_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn metadata_and_paging_use_raw_row_count() {
+        let page = parse_album_page(&json!({
+            "albumCount": 34,
+            "albums": [
+                {"id": 0}, {"id": 7, "name": "Symphonies", "size": 12, "picUrl": "http://cover",
+                 "artists": [{"name":"A"}, {"name":"B"}, {"name":"A"}], "publishTime": 1609430400000_i64},
+                {"id": 8, "name": "Symphonies", "artist": {"name":"C"}}
+            ]
+        }), 30).unwrap();
+        assert_eq!(page.next_offset, Some(33));
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].artist, "A / B");
+        assert_eq!(page.items[0].track_count, 12);
+        assert_eq!(page.items[0].cover_url.as_deref(), Some("https://cover"));
+        assert_eq!(page.items[0].year, Some(2021));
+        assert_eq!(page.items[1].artist, "C");
+        assert_eq!(page.items[1].year, None);
+    }
+
+    #[test]
+    fn missing_results_are_distinct_from_empty_pages() {
+        assert!(parse_album_page(&json!({"songs":[]}), 0).is_err());
+        assert!(parse_album_page(&json!({"albums":[{"id":0}]}), 0).is_err());
+        let page = parse_album_page(&json!({"albumCount":0}), 0).unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_offset, None);
+    }
+}
+
+#[cfg(test)]
+mod bilibili_search_tests {
+    use super::parse_bilibili_page;
+    use serde_json::json;
+
+    #[test]
+    fn follows_reported_pages_and_stops_at_the_end() {
+        let mut data = json!({"page": 1, "numPages": 2, "result": [{"bvid": "BV1"}]});
+        let first = parse_bilibili_page(&data, 1);
+        assert_eq!(first.items[0].id, "bilibili:BV1");
+        assert_eq!(first.next_page, Some(2));
+        assert_eq!(parse_bilibili_page(&data, 2).next_page, None);
+        data["page"] = json!(2);
+        assert_eq!(parse_bilibili_page(&data, 2).next_page, None);
+        data["result"] = json!([]);
+        data["numPages"] = json!(3);
+        assert_eq!(parse_bilibili_page(&data, 2).next_page, None);
+    }
+
+    #[test]
+    fn uses_total_or_raw_page_size_when_page_count_is_missing() {
+        let mut data = json!({"pagesize": 2, "result": [{"bvid": "BV1"}, {}]});
+        assert_eq!(parse_bilibili_page(&data, 1).next_page, Some(2));
+        data["numResults"] = json!(4);
+        assert_eq!(parse_bilibili_page(&data, 2).next_page, None);
     }
 }
 

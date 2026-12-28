@@ -113,19 +113,11 @@ async fn run_player_play(
     action: impl FnOnce(&mut PlayerEngine) -> AppResult<PlayRequest> + Send + 'static,
 ) -> AppResult<u64> {
     let dispatch_started = std::time::Instant::now();
-    let dispatch_queued_at = std::time::Instant::now();
-    let player2 = Arc::clone(&player);
-    let request = tokio::task::spawn_blocking(move || {
-        log::info!(
-            target: "player-command",
-            "dispatch worker started queued_ms={}",
-            dispatch_queued_at.elapsed().as_millis(),
-        );
-        let mut p = player2.lock();
-        action(&mut p)
-    })
-    .await
-    .map_err(|error| AppError::Other(error.to_string()))??;
+    // dispatch 仅持 parking_lot 锁发非阻塞 mpsc 命令（<1μs），省去一次无谓的 spawn_blocking 调度跳变
+    let request = {
+        let mut p = player.lock();
+        action(&mut p)?
+    };
 
     let source_kind = playback_path_kind(&request.current_path);
     log::info!(
@@ -165,12 +157,11 @@ async fn run_player_play(
     );
 
     let commit_started = std::time::Instant::now();
-    let duration = tokio::task::spawn_blocking(move || {
+    // commit 仅更新内存字段（<1μs），直接短锁提交
+    let duration = {
         let mut p = player.lock();
-        p.complete_start(started, generation, path)
-    })
-    .await
-    .map_err(|error| AppError::Other(error.to_string()))??;
+        p.complete_start(started, generation, path)?
+    };
     log::info!(
         target: "player-command",
         "state committed generation={}, duration_ms={}, commit_ms={}",
@@ -1538,7 +1529,7 @@ async fn download_url_bytes(
     Ok(bytes.to_vec())
 }
 
-/// 回收系统临时目录中遗留的 neri-playback-*.audio 孤儿文件（SR-09）
+/// 回收系统临时目录中遗留的 mov-playback-*.audio 孤儿文件（SR-09）
 ///
 /// 回退播放路径用 .keep() 持久化临时整曲文件后交给播放器打开，其生命周期脱离本模块
 /// 且无清理钩子，会在临时目录无限堆积。用 mtime 年龄阈值只回收明显过期的：单曲播放
@@ -1554,7 +1545,9 @@ fn sweep_orphaned_temp_audio() {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !name.starts_with("neri-playback-") || !name.ends_with(".audio") {
+        if !name.ends_with(".audio")
+            || !(name.starts_with("mov-playback-") || name.starts_with("neri-playback-"))
+        {
             continue;
         }
         let expired = entry
@@ -1579,7 +1572,7 @@ async fn download_url_to_temp_audio(
         // 创建新临时文件前顺带回收上次会话遗留的同前缀孤儿文件
         sweep_orphaned_temp_audio();
         let mut file = tempfile::Builder::new()
-            .prefix("neri-playback-")
+            .prefix("mov-playback-")
             .suffix(".audio")
             .tempfile()
             .map_err(|e| AppError::Other(e.to_string()))?;

@@ -41,7 +41,7 @@ urlencoding = "2"
 regex = "1"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
-whoami = "1"
+ring = "0.17"
 log = "0.4"
 dirs-next = "2"
 prost = "0.13"

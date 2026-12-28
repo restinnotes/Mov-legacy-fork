@@ -479,7 +479,7 @@ mod tests {
                         "multiPageMenuRenderer": {
                             "header": {
                                 "activeAccountHeaderRenderer": {
-                                    "accountName": { "runs": [{ "text": "Neri User" }] },
+                                    "accountName": { "runs": [{ "text": "Mov User" }] },
                                     "accountPhoto": {
                                         "thumbnails": [
                                             { "url": "//yt3.ggpht.com/small=s32" },
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(
             parse_account_profile(&value),
             Some(YouTubeAccountProfile {
-                nickname: Some("Neri User".into()),
+                nickname: Some("Mov User".into()),
                 avatar_url: Some("https://yt3.ggpht.com/large=s88".into()),
             })
         );

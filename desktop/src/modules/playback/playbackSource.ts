@@ -1,3 +1,4 @@
+import { extractTrackBvid, extractTrackCid } from '../sourceInspector/identity.ts'
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/stores/player'
 
@@ -442,26 +443,7 @@ function stablePlaybackCacheKey(
 }
 
 function bilibiliCid(track: TrackInfo): string | undefined {
-  const payloadCid = syncPayloadString(track, 'subAudioId', 'sub_audio_id')
-  if (payloadCid) return payloadCid
-  return track.album?.match(/^Bilibili\|(\d+)/i)?.[1]
-}
-
-function bilibiliBvid(track: TrackInfo): string | undefined {
-  const candidates = [
-    syncPayloadString(track, 'bvid'),
-    syncPayloadString(track, 'audioId', 'audio_id'),
-    track.album?.match(/^Bilibili\|\d*\|([^|]+)/i)?.[1],
-    typeof track.syncPayload?.album === 'string'
-      ? track.syncPayload.album.match(/^Bilibili\|\d*\|([^|]+)/i)?.[1]
-      : undefined,
-    track.id.replace(/^bilibili:/i, ''),
-  ]
-  for (const raw of candidates) {
-    const m = raw?.trim().match(/^(BV[0-9A-Za-z]+)$/i)
-    if (m?.[1]) return `BV${m[1].slice(2)}`
-  }
-  return undefined
+  return extractTrackCid(track)?.toString()
 }
 
 function createSuccess(
@@ -622,22 +604,25 @@ function resolveQq(
 ): Promise<ResolvedPlaybackSource | null> {
   const songMid = trackValue(track, 'qq')
   const quality = settings.qqMusicQuality
-  return invoke<{ url: string | null; bitrate: number; format: string }>(
+  return invoke<{ url: string | null; bitrate: number; format: string; is_preview?: boolean }>(
     'get_qq_song_url',
     { songMid, quality, requestGeneration: options.requestGeneration },
   ).then(result => {
+    if (result.is_preview) throw new Error('qq_preview')
     if (!result.url) return null
     const mimeType = normalizeMimeType(result.format)
     const codec = deriveCodecLabel(mimeType) ?? normalizeCodecName(result.format)
-    const audioInfo = createAudioInfo('qq', quality, codec, mimeType, result.bitrate)
-    audioInfo.qualityOptions = [{ key: quality, label: quality }]
+    const delivered = result.format === 'flac' ? 'lossless' : result.bitrate >= 320000 ? 'high' : 'standard'
+    const audioInfo = createAudioInfo('qq', delivered, codec, mimeType, result.bitrate)
+    audioInfo.qualityOptions = [{ key: delivered, label: delivered }]
     return createSuccess(track, 'qq', settings, {
       url: result.url,
       bitrate: result.bitrate,
       codec,
       format: result.format,
       mimeType,
-      cacheKey: stablePlaybackCacheKey(track, 'qq', quality),
+      qualityKey: delivered,
+      cacheKey: stablePlaybackCacheKey(track, 'qq', delivered),
       audioInfo,
     })
   })
@@ -654,7 +639,7 @@ function resolveBilibili(
   settings: PlaybackSourceSettings,
   options: PlaybackResolveOptions = {},
 ): Promise<ResolvedPlaybackSource | null> {
-  const explicitBvid = bilibiliBvid(track)
+  const explicitBvid = extractTrackBvid(track)
   const biliId = explicitBvid || trackValue(track, 'bilibili')
   const isAvid = !explicitBvid && /^\d+$/.test(biliId)
   const cid = bilibiliCid(track)

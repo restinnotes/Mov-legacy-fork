@@ -27,13 +27,13 @@ const PATHS: Record<string, string> = {
   next: 'M4 4v16l12-8zM17 4h2.5v16H17z',
   prev: 'M20 4v16L8 12zM7 4H4.5v16H7z',
   loop: 'M17 2l3 3-3 3M20 5H7a4 4 0 0 0-4 4v2m4 11-3-3 3-3M4 19h13a4 4 0 0 0 4-4v-2',
+  loopOne: 'M17 1.5l3 3-3 3M20 4.5H7a4 4 0 0 0-4 4V11M7 22.5l-3-3 3-3M4 19.5h13a4 4 0 0 0 4-4V13M10 10l2.5-2v8',
   shuffle: 'M3 6h2c5 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3-1 4-2.5M15 7q1-1 3-1h3m-3-3 3 3-3 3',
   volume: 'M3 9v6h4l5 4V5L7 9ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',
   mute: 'M3 9v6h4l5 4V5L7 9ZM16 9l6 6m0-6-6 6',
   queue: 'M3 6h18M3 12h11M3 18h8m5-4v7l5-3.5z',
   addlist: 'M3 6h18M3 12h9M3 18h7m7-5v8m-4-4h8',
   full: 'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5',
-  screen: 'M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5',
   check: 'M4 12l5 5L20 6',
   copy: 'M8 8h12v13H8zM4 16V3h12v2',
   refresh: 'M20 4v6h-6M4 20v-6h6M20 10A8 8 0 0 0 5 8m-1 6a8 8 0 0 0 15 2',
@@ -49,6 +49,8 @@ const PATHS: Record<string, string> = {
   out: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3z',
   sort: 'M5 10l3-3 3 3m2 4 3 3 3-3',
   info: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18ZM12 11v5m0-8h.01',
+  album: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18ZM12 15a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z',
+  artist: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.5 20a7.5 7.5 0 0 1 15 0',
 }
 
 const FILLED_KEYS = new Set(['play', 'pause', 'prev', 'next', 'out'])

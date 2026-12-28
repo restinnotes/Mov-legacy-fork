@@ -11,6 +11,8 @@ use crate::error::{AppError, AppResult};
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use super::wbi;
 
+mod radar;
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const MIXIN_KEY_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -607,11 +609,11 @@ impl BiliClient {
     }
 
     /// 搜索视频
-    pub async fn search(&self, keyword: &str) -> AppResult<Value> {
+    pub async fn search(&self, keyword: &str, page: u64) -> AppResult<Value> {
         let mut params = BTreeMap::new();
         params.insert("search_type".into(), "video".into());
         params.insert("keyword".into(), keyword.into());
-        params.insert("page".into(), "1".into());
+        params.insert("page".into(), page.to_string());
 
         self.wbi_get("https://api.bilibili.com/x/web-interface/wbi/search/type", params).await
     }
@@ -817,21 +819,19 @@ impl BiliClient {
 
     /// 获取解析后的分 P 列表（供前端整视频自动入队与分P展示）
     ///
-    /// 注意：`x/player/wbi/pagelist` 对无登录态请求会返回风控 HTML（非 JSON，
-    /// 实测复现），此时回退到 `x/web-interface/wbi/view`（简介/搜索同链路，
-    /// 已验证可用），其 `data.pages[]` 含 page/cid/part/duration。
+    /// The view endpoint includes pages and works without a login. Avoid waiting
+    /// through pagelist retries on sessions where it returns an HTML response.
     pub async fn get_parsed_video_pages(&self, bvid: &str) -> AppResult<Vec<BiliVideoPageItem>> {
-        if let Ok(resp) = self.get_video_pages(bvid).await {
+        let mut params = BTreeMap::new();
+        params.insert("bvid".into(), bvid.into());
+        let view = self.wbi_get("https://api.bilibili.com/x/web-interface/wbi/view", params);
+        if let Ok(Ok(resp)) = tokio::time::timeout(Duration::from_secs(4), view).await {
             let pages = parse_video_pages_value(&resp);
             if !pages.is_empty() {
                 return Ok(pages);
             }
         }
-        let mut params = BTreeMap::new();
-        params.insert("bvid".into(), bvid.into());
-        let resp = self
-            .wbi_get("https://api.bilibili.com/x/web-interface/wbi/view", params)
-            .await?;
+        let resp = self.get_video_pages(bvid).await?;
         if resp["code"].as_i64() != Some(0) {
             return Err(AppError::Api(format!("Bili API error: {}", resp["message"])));
         }

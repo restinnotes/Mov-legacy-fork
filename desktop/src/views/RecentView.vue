@@ -1,24 +1,35 @@
 <script setup lang="ts">
+import { useTrackDownload } from '@/stores/trackDownload'
+import { useMovWorkspaceStore } from '@/stores/movWorkspace'
+import MovRowMenu from '@/components/mov/MovRowMenu.vue'
+import { useBiliPartsActivation } from '@/composables/useBiliPartsActivation'
+import { trackRowBindings } from '@/modules/playback/trackRow'
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePlayerStore, displayAlbum, type TrackInfo } from '@/stores/player'
-import { useMovWorkspaceStore } from '@/stores/movWorkspace'
 import { useHistoryStore } from '@/stores/history'
 import { useDownloadStore } from '@/stores/download'
 import { useToastStore } from '@/stores/toast'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import { ClassicalLowPower } from '@/classical'
 import { classicalRecentWorks, recentRecordingText } from '@/modules/classical/presentation'
-import { hasOriginal, openOriginal } from '@/modules/sourceInspector/openOriginal'
-import { openUrl } from '@tauri-apps/plugin-opener'
-import { resolveTrackSource, resolveYouTubeWatchUrl } from '@/utils/trackSource'
+import {
+  externalVideoLabel,
+  hasExternalVideo,
+  openExternalVideo,
+} from '@/modules/sourceInspector/openOriginal'
+import {
+  isNeteaseTrack,
+  openNeteaseTrackAlbum,
+  openNeteaseTrackArtist,
+} from '@/modules/netease/navigation'
+import { resolveTrackSource } from '@/utils/trackSource'
 import { useI18n } from 'vue-i18n'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BiliPartsDialog from '@/components/BiliPartsDialog.vue'
-import MovIcon from '@/components/mov/MovIcon.vue'
 import MovSourceMark from '@/components/mov/MovSourceMark.vue'
+import NeteaseVipBadge from '@/components/mov/NeteaseVipBadge.vue'
 import {
-  fetchBiliVideoPages,
   extractTrackBvid,
   extractTrackCid,
   buildBiliPartTracks,
@@ -39,10 +50,12 @@ import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
 const router = useRouter()
 const player = usePlayerStore()
-const ws = useMovWorkspaceStore()
+const trackDownload = useTrackDownload()
 const history = useHistoryStore()
 const downloadStore = useDownloadStore()
+const ws = useMovWorkspaceStore()
 const toast = useToastStore()
+const { pending, prepare, resolve: resolveParts, cancel: cancelActivation } = useBiliPartsActivation()
 const classical = useClassicalCatalogStore()
 const { t } = useI18n()
 
@@ -123,7 +136,7 @@ const {
   toggleSelected,
   toggleSelectAllVisible,
   invertSelectionVisible,
-} = useTrackSelection(allHistoryTracks, visibleHistoryTracks)
+} = useTrackSelection(allHistoryTracks, visibleHistoryTracks, { keepModeWhenEmpty: true })
 
 // 定位到当前播放
 const viewRef = ref<HTMLElement | null>(null)
@@ -172,32 +185,25 @@ async function playEntry(index: number) {
     toggleSelected(target.id)
     return
   }
-  // 对齐手机端 Mov. RecentScreen：点击最近播放保留当前队列并追加/跳转播放，不覆盖当前队列
-  if (ClassicalLowPower.enabled) {
-    player.playPreservingQueue(target)
-    return
-  }
+  cancelActivation()
   const bvid = extractTrackBvid(target)
   const cid = extractTrackCid(target)
   if (bvid && !cid) {
-    const pages = await fetchBiliVideoPages(bvid)
+    const pages = await resolveParts(bvid)
+    if (!pages) return
     if (pages.length > 1) {
       dialogVideo.value = target
       showBiliPartsDialog.value = true
       return
     }
   }
-  const tracks = filteredEntries.value.map(e => e.track)
-  player.playAll(tracks, target.id, undefined, cid)
-}
-
-function openExternalSource(track: TrackInfo) {
-  if (hasOriginal(track)) {
-    void openOriginal(track)
+  // 对齐手机端 Mov. RecentScreen：双击最近播放保留当前队列并追加/跳转播放，不覆盖当前队列
+  if (ClassicalLowPower.enabled) {
+    player.playPreservingQueue(target)
     return
   }
-  const yt = resolveYouTubeWatchUrl(track)
-  if (yt) void openUrl(yt).catch(() => {})
+  const tracks = filteredEntries.value.map(e => e.track)
+  player.playAll(tracks, target.id, undefined, cid)
 }
 
 function handleDialogPlayPart(page: BiliVideoPageItem) {
@@ -239,6 +245,7 @@ function clearHistory() {
 }
 
 function openTrackMenu(e: MouseEvent, track: TrackInfo) {
+  cancelActivation()
   if (selectionMode.value) {
     toggleSelected(track.id)
     return
@@ -251,6 +258,7 @@ function openTrackMenu(e: MouseEvent, track: TrackInfo) {
 }
 
 function openTrackContextMenu(e: MouseEvent, track: TrackInfo) {
+  cancelActivation()
   if (selectionMode.value) {
     toggleSelected(track.id)
     return
@@ -288,7 +296,7 @@ function playSelected() {
 }
 
 function queueSelected() {
-  for (const track of selectedTracks.value) player.addToQueueEnd(track)
+  player.addTracksToQueueEnd(selectedTracks.value)
   leaveSelectionMode()
 }
 
@@ -304,34 +312,56 @@ function openBatchAddToPlaylist() {
 function downloadSelected() {
   const targets = [...selectedTracks.value]
   leaveSelectionMode()
-  for (const track of targets) void downloadStore.downloadTrack(track)
+  downloadStore.downloadTracks(targets)
 }
 
-const trackMenuItems = computed<ContextMenuItem[]>(() => [
-  createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
-  createContextMenuItem('查看原标题', { id: 'original-title', icon: 'info' }),
-  ...(hasOriginal(trackMenu.value.track) ? [createContextMenuItem('打开 B 站原视频', { id: 'original', icon: 'open_in_new' })] : []),
-  createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
-  createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
-  createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
-])
+const trackMenuItems = computed<ContextMenuItem[]>(() => {
+  const track = trackMenu.value.track
+  return [
+    createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
+    ...(isNeteaseTrack(track)
+      ? [
+          createContextMenuItem('查看专辑', { id: 'view-album', icon: 'album' }),
+          createContextMenuItem('查看歌手', { id: 'view-artist', icon: 'person' }),
+        ]
+      : []),
+    ...(hasExternalVideo(track) ? [createContextMenuItem(externalVideoLabel(track), { id: 'original', icon: 'open_in_new' })] : []),
+    createContextMenuItem(t('player.play_next'), { id: 'play-next', icon: 'queue_play_next' }),
+    createContextMenuItem(t('player.add_to_queue'), { id: 'add-to-queue', icon: 'add_to_queue' }),
+    ...trackDownload.menuItems(track),
+    createContextMenuItem(t('player.add_to_playlist'), { id: 'add-to-playlist', icon: 'playlist_add' }),
+    createContextMenuItem('移除播放记录', { id: 'remove', icon: 'delete', danger: true }),
+  ]
+})
 
 function handleTrackMenuClick(item: ContextMenuActionItem) {
   const track = trackMenu.value.track
   if (!track) return
 
   switch (item.id) {
+    case 'download':
+      closeTrackMenu()
+      void trackDownload.activate(track)
+      break
+    case 'remove':
+      closeTrackMenu()
+      history.remove(track.id)
+      break
     case 'select':
       closeTrackMenu()
       enterSelectionMode(track)
       break
-    case 'original-title':
+    case 'view-album':
       closeTrackMenu()
-      ws.openOriginalTitleDialog(track)
+      void openNeteaseTrackAlbum(track, router, ws, toast)
+      break
+    case 'view-artist':
+      closeTrackMenu()
+      void openNeteaseTrackArtist(track, router, ws, toast)
       break
     case 'original':
       closeTrackMenu()
-      void openOriginal(track)
+      void openExternalVideo(track)
       break
     case 'play-next':
       addToQueueNext(track)
@@ -365,25 +395,28 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
     </div>
 
     <template v-else>
-      <div class="recent-actions">
+      <div v-if="!selectionMode" class="recent-actions">
         <button class="play-all-btn" @click="playAll">
           <span class="material-symbols-rounded filled">play_arrow</span>
           {{ t('player.play_all') }}
         </button>
         <button class="action-btn" @click="shufflePlay">
-          <span class="material-symbols-rounded">shuffle</span>
+          <span class="material-symbols-rounded" aria-hidden="true">shuffle</span>
+          {{ t('player.shuffle_play') }}
         </button>
-        <button class="action-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
-          <span class="material-symbols-rounded">checklist</span>
+        <button class="action-btn" :title="t('common.multi_select')" @click="cancelActivation(); enterSelectionMode()">
+          <span class="material-symbols-rounded" aria-hidden="true">checklist</span>
+          {{ t('common.multi_select') }}
         </button>
         <div style="flex:1" />
         <button class="action-btn danger" @click="showClearConfirm = true">
-          <span class="material-symbols-rounded">delete_sweep</span>
+          <span class="material-symbols-rounded" aria-hidden="true">delete_sweep</span>
+          {{ t('recent.clear_history') }}
         </button>
       </div>
 
       <TrackSelectionToolbar
-        v-if="selectionMode"
+        v-else show-labels
         :selected-count="selectedTracks.length"
         :visible-selected-count="visibleSelectedCount"
         :all-visible-selected="allVisibleSelected"
@@ -402,7 +435,8 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
           class="track-item"
           :class="{ active: player.currentTrack?.id === entry.track.id, selected: selectionMode && selectedIds.has(entry.track.id), 'selection-mode': selectionMode }"
           :data-track-key="entry.track.id"
-          @click="playEntry(index)"
+          v-bind="trackRowBindings(() => playEntry(index), selectionMode)"
+          @pointerdown.left="!selectionMode && prepare(extractTrackCid(entry.track) ? null : extractTrackBvid(entry.track))"
           @contextmenu.prevent.stop="openTrackContextMenu($event, entry.track)"
         >
           <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(entry.track.id)">
@@ -414,7 +448,10 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
             <MovSourceMark :source="resolveTrackSource(entry.track)" badge />
           </div>
           <div class="track-info">
-            <div class="track-title" :title="entry.track.title">{{ entry.title }}</div>
+            <div class="track-title-row">
+              <span class="track-title" :title="entry.track.title">{{ entry.title }}</span>
+              <NeteaseVipBadge :track="entry.track" />
+            </div>
             <div class="track-meta">
               {{ entry.subtitle }}
               <template v-if="entry.resumePositionMs >= 5000"> · 续播 {{ formatDuration(entry.resumePositionMs) }}</template>
@@ -422,36 +459,8 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
           </div>
           <div class="track-time-ago">{{ formatRelativeTime(entry.playedAt) }}</div>
           <div class="track-duration">{{ formatDuration(entry.track.durationMs) }}</div>
-          <div v-if="!selectionMode" class="recent-row-ops">
-            <button
-              v-if="hasOriginal(entry.track) || resolveYouTubeWatchUrl(entry.track)"
-              class="mov-clip-link mini"
-              :title="hasOriginal(entry.track) ? '打开 B 站原视频' : '打开 YouTube 原视频'"
-              @click.stop="openExternalSource(entry.track)"
-            >
-              <MovIcon name="out" :size="15" />
-            </button>
-            <button
-              class="recent-op-btn"
-              title="下一首播放"
-              @click.stop="addToQueueNext(entry.track)"
-            >
-              <MovIcon name="queue" :size="15" />
-            </button>
-            <button
-              class="recent-op-btn"
-              title="收藏到歌单"
-              @click.stop="openAddToPlaylist(entry.track)"
-            >
-              <MovIcon name="addlist" :size="15" />
-            </button>
-            <button class="track-more" title="更多" @click.stop="openTrackMenu($event, entry.track)">
-              <span class="material-symbols-rounded">more_vert</span>
-            </button>
-            <button class="track-remove" title="移除记录" @click.stop="history.remove(entry.track.id)">
-              <span class="material-symbols-rounded">close</span>
-            </button>
-          </div>
+          <MovRowMenu v-if="!selectionMode" :busy="!!pending && pending === extractTrackBvid(entry.track)"
+            @open="openTrackMenu($event, entry.track)" />
         </div>
       </div>
     </template>
@@ -512,6 +521,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 
   .play-all-btn {
@@ -521,7 +531,9 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
 }
 
 .action-btn {
-  width: 40px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 13px;
   height: 40px;
   border-radius: var(--radius-full);
   display: flex;
@@ -539,31 +551,6 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
   position: relative;
 }
 
-.recent-row-ops {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.recent-op-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-variant);
-  background: none;
-  border: 0;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--mov-tint, var(--md-surface-container-high));
-    color: var(--mov-gold, var(--md-primary));
-  }
-}
-
 .track-time-ago {
   font-size: 11px;
   color: var(--md-on-surface-variant);
@@ -573,20 +560,15 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
   text-align: right;
 }
 
-.track-remove {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-full);
+.track-title-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-variant);
-  opacity: 0;
-  transition: opacity var(--duration-short), background var(--duration-short);
+  gap: 6px;
+  min-width: 0;
 
-  .track-item:hover & { opacity: 0.6; }
-  &:hover { opacity: 1 !important; background: var(--md-surface-container-high); }
-  .material-symbols-rounded { font-size: 18px; }
+  .track-title {
+    min-width: 0;
+  }
 }
 
 // 对话框

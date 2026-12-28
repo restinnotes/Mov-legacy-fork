@@ -16,7 +16,12 @@ pub async fn get_bili_video_pages(
     bvid: String,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<BiliVideoPageItem>> {
-    state.bilibili().get_parsed_video_pages(bvid.trim()).await
+    tokio::time::timeout(
+        std::time::Duration::from_secs(9),
+        state.bilibili().get_parsed_video_pages(bvid.trim()),
+    )
+    .await
+    .map_err(|_| crate::error::AppError::Api("分 P 请求超时".into()))?
 }
 
 #[tauri::command]
