@@ -431,11 +431,34 @@ pub async fn get_bili_classical_radar(
     seed_bvids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::api::bilibili::client::BiliMusicUpdateItem>> {
-    let mid = state.auth.lock().bilibili.as_ref().and_then(|a| a.mid)
-        .ok_or_else(|| AppError::Other("BILI_RADAR_LOGIN_REQUIRED".into()))?;
+    let (has_login, cached_mid) = {
+        let auth = state.auth.lock();
+        match auth.bilibili.as_ref() {
+            Some(bili) => (bili.has_login(), bili.mid),
+            None => (false, None),
+        }
+    };
+    if !has_login {
+        return Err(AppError::Other("BILI_RADAR_LOGIN_REQUIRED".into()));
+    }
     let client = state.bilibili();
-    if verify_account.unwrap_or(false) {
-        client.verify_radar_account(mid).await?;
+    if let Some(mid) = cached_mid {
+        if verify_account.unwrap_or(false) {
+            client.verify_radar_account(mid).await?;
+        }
+    } else {
+        // 兼容仅含 SESSDATA、缺失 DedeUserID 的登录态：从 nav API 补全 mid 并验证会话
+        let nav = client.get_user_info().await?;
+        let is_login = nav["code"].as_i64() == Some(0) && nav["data"]["isLogin"] == true;
+        let resolved_mid = nav["data"]["mid"].as_u64().filter(|&m| m > 0);
+        if !is_login || resolved_mid.is_none() {
+            return Err(AppError::Other("BILI_RADAR_LOGIN_REQUIRED".into()));
+        }
+        if let Some(m) = resolved_mid {
+            if let Some(bili) = state.auth.lock().bilibili.as_mut() {
+                bili.mid = Some(m);
+            }
+        }
     }
     let home_result = client.classical_radar_page(page.max(1)).await;
     let mut merged = Vec::new();
@@ -476,7 +499,7 @@ pub async fn get_bili_classical_radar(
     Ok(merged)
 }
 
-/// 获取已关注 UP 主的 B 站音乐区投稿更新（对齐 Android 首页「新更新」）
+/// 获取已关注 UP 主的 B 站音乐区投稿更新（对齐 Android 首页「更新」）
 #[tauri::command]
 pub async fn get_bili_music_updates(
     offset: Option<String>,
@@ -485,10 +508,10 @@ pub async fn get_bili_music_updates(
 ) -> AppResult<crate::api::bilibili::client::BiliMusicUpdatesPage> {
     let logged_in = {
         let auth = state.auth.lock();
-        auth.bilibili.as_ref().and_then(|a| a.mid).is_some()
+        auth.bilibili.as_ref().is_some_and(|a| a.has_login())
     };
     if !logged_in {
-        return Err(AppError::Api("Bilibili not logged in".into()));
+        return Err(AppError::Other("BILI_LOGIN_REQUIRED".into()));
     }
     let client = state.bilibili();
     client

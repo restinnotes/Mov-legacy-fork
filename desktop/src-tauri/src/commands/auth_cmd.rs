@@ -558,26 +558,28 @@ pub async fn login_bilibili(app: AppHandle, state: State<'_, AppState>) -> AppRe
 
     // 调用 B站 nav API 获取用户信息
     let client = state.bilibili();
-    let (nickname, avatar_url) = match client.get_user_info().await {
+    let (nav_mid, nickname, avatar_url) = match client.get_user_info().await {
         Ok(info) => {
             let data = &info["data"];
             // 必须检查 isLogin，未登录时 data 中无有效用户信息
             let is_login = data["isLogin"].as_bool().unwrap_or(false);
             if is_login {
                 (
+                    data["mid"].as_u64().filter(|&m| m > 0),
                     data["uname"].as_str().map(String::from),
                     data["face"].as_str().map(String::from),
                 )
             } else {
                 log::warn!(target: "auth", "Bilibili nav API 返回 isLogin=false，cookie 可能未生效");
-                (None, None)
+                (None, None, None)
             }
         }
         Err(e) => {
             log::warn!(target: "auth", "Bilibili get_user_info 失败: {}", e);
-            (None, None)
+            (None, None, None)
         }
     };
+    let mid = mid.or(nav_mid);
 
     let auth = BiliAuth { cookies: entries, mid, nickname: nickname.clone(), avatar_url: avatar_url.clone() };
     {
@@ -760,12 +762,16 @@ pub async fn login_with_cookies(
                 .and_then(|c| c.value.parse::<u64>().ok());
 
             let client = state.bilibili();
-            let (nickname, avatar_url) = match client.get_user_info().await {
+            let (nav_mid, nickname, avatar_url) = match client.get_user_info().await {
                 Ok(info) => {
                     let data = &info["data"];
                     let is_login = data["isLogin"].as_bool().unwrap_or(false);
                     if is_login {
-                        (data["uname"].as_str().map(String::from), data["face"].as_str().map(String::from))
+                        (
+                            data["mid"].as_u64().filter(|&m| m > 0),
+                            data["uname"].as_str().map(String::from),
+                            data["face"].as_str().map(String::from),
+                        )
                     } else {
                         return rollback_cookie_login(
                             &state.cookie_jar,
@@ -784,6 +790,7 @@ pub async fn login_with_cookies(
                     )
                 }
             };
+            let mid = mid.or(nav_mid);
 
             let auth = BiliAuth { cookies: entries, mid, nickname: nickname.clone(), avatar_url: avatar_url.clone() };
             {

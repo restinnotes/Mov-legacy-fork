@@ -78,14 +78,18 @@ function formatPubDate(ts: number): string {
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-watch(() => auth.bilibili, account => {
-  if (!account.loggedIn) return
-  if (isRadar.value) {
-    if (!radar.items.length) void radar.refresh()
-  } else if (!ws.feedItems.length) {
-    void ws.refreshMusicUpdates()
-  }
-}, { immediate: true })
+watch(
+  [() => auth.bilibili.loggedIn, isRadar],
+  ([loggedIn, radarMode]) => {
+    if (!loggedIn) return
+    if (radarMode) {
+      void radar.ensureLoaded()
+    } else {
+      void ws.ensureMusicUpdatesLoaded()
+    }
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -96,8 +100,8 @@ watch(() => auth.bilibili, account => {
           <MovIcon name="left" :size="16" />
           <span>返回首页</span>
         </button>
-        <h1>{{ isRadar ? '古典雷达' : '音乐区投稿' }}</h1>
-        <p class="feed-sub">{{ isRadar ? '从你的 B 站首页推荐中筛选古典音乐视频' : '已关注 B 站 UP 主最新音乐区视频投稿（自动按音乐分区过滤）' }}</p>
+        <h1>{{ isRadar ? '推荐' : '更新' }}</h1>
+        <p class="feed-sub">{{ isRadar ? '来自哔哩哔哩的古典音乐视频（结合你的首页推荐与收听历史筛选）' : '已关注 B 站 UP 主最新音乐区视频投稿（自动按音乐分区过滤）' }}</p>
         <p v-if="isRadar && radar.message && radar.items.length" class="feed-sub" role="status">{{ radar.message }}</p>
       </div>
       <div v-if="isRadar" class="feed-actions">
@@ -110,12 +114,17 @@ watch(() => auth.bilibili, account => {
         </button>
       </div>
       <div v-else class="feed-actions">
-        <button class="pill-btn" :class="{ on: Boolean(ws.focusedAuthor) }" @click="showAuthorPicker = true">
+        <button
+          class="pill-btn"
+          :class="{ on: Boolean(ws.focusedAuthor) }"
+          :disabled="!auth.bilibili.loggedIn || authors.length === 0"
+          @click="showAuthorPicker = true"
+        >
           <MovIcon name="filter" :size="15" />
-          <span>{{ ws.focusedAuthor || '筛选 UP 主' }}</span>
+          <span>{{ ws.focusedAuthor || '只看某位 UP 主' }}</span>
         </button>
-        <button v-if="ws.focusedAuthor" class="pill-btn" @click="ws.focusedAuthor = ''">全部 UP</button>
-        <button class="pill-btn" :disabled="ws.feedLoading" @click="ws.refreshMusicUpdates(true)">
+        <button v-if="ws.focusedAuthor" class="pill-btn" @click="ws.focusedAuthor = ''">全部关注</button>
+        <button class="pill-btn" :disabled="ws.feedLoading || !auth.bilibili.loggedIn" @click="ws.refreshMusicUpdates(true)">
           <MovIcon name="refresh" :size="15" />
           <span>{{ ws.feedLoading ? '刷新中…' : '刷新' }}</span>
         </button>
@@ -129,8 +138,16 @@ watch(() => auth.bilibili, account => {
     </div>
 
     <div v-else-if="isRadar && !radar.items.length" class="feed-empty" role="status">
-      <p>{{ radar.loading ? '正在筛选 B 站首页推荐…' : radar.message }}</p>
+      <p>{{ radar.loading ? '正在筛选 B 站首页推荐…' : (radar.message || '来自哔哩哔哩的古典音乐视频') }}</p>
       <button v-if="radar.expired" class="gold-btn" @click="router.push({ name: 'settings' })">前往重新登录 B 站</button>
+      <button v-else-if="!radar.loading" class="gold-btn" @click="radar.refresh()">
+        {{ radar.failed ? '重试' : '换一批' }}
+      </button>
+    </div>
+
+    <div v-else-if="!isRadar && ws.feedExpired" class="feed-empty" role="status">
+      <p>{{ ws.feedError || 'B 站登录已过期或尚未生效，请重新登录。' }}</p>
+      <button class="gold-btn" @click="router.push({ name: 'settings' })">前往重新登录 B 站</button>
     </div>
 
     <div v-else-if="!isRadar && ws.feedError && filteredItems.length === 0" class="feed-empty">
@@ -139,7 +156,13 @@ watch(() => auth.bilibili, account => {
     </div>
 
     <div v-else-if="filteredItems.length === 0 && !ws.feedLoading" class="feed-empty">
-      <p>{{ ws.focusedAuthor ? `「${ws.focusedAuthor}」暂无最新音乐区投稿` : '暂无关注 UP 主的音乐区投稿' }}</p>
+      <p>{{ ws.focusedAuthor ? `「${ws.focusedAuthor}」近期暂无音乐区投稿` : '暂无关注 UP 主的音乐区投稿' }}</p>
+      <button v-if="ws.focusedAuthor" class="gold-btn" @click="ws.focusedAuthor = ''">查看全部关注</button>
+      <button v-else class="gold-btn" @click="ws.refreshMusicUpdates(true)">重新加载</button>
+    </div>
+
+    <div v-else-if="filteredItems.length === 0 && ws.feedLoading" class="feed-empty">
+      <p>正在获取关注 UP 主的音乐区投稿…</p>
     </div>
 
     <div v-else class="feed-list">

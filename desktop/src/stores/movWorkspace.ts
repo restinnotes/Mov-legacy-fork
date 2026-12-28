@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { useAuthStore } from './auth'
+import { AUTH_CHANGED_EVENT, useAuthStore } from './auth'
 import { useToastStore } from './toast'
 import type { TrackInfo } from './player'
 import type { NeteaseArtistRef } from '@/modules/netease/navigation'
@@ -49,6 +49,7 @@ const FEED_CACHE_KEY = 'mov:bili-music-updates-v1'
 const BROWSED_CACHE_KEY = 'mov:recent-browsed-v1'
 const RAIL_SLIM_KEY = 'mov:rail-slim'
 const MAX_BROWSED = 12
+const FEED_REFRESH_TTL_MS = 10 * 60_000
 
 export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
   const railSlim = ref(localStorage.getItem(RAIL_SLIM_KEY) === '1')
@@ -67,19 +68,70 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
   const railPlaylists = ref<RailPlaylistItem[]>([])
   const dragTracks = ref<TrackInfo[]>([])
 
-  // 首页「新更新」：B 站关注 UP 主音乐区投稿
+  // 首页「更新」：B 站关注 UP 主音乐区投稿
   const feedItems = ref<BiliMusicUpdateItem[]>([])
   const feedOffset = ref('')
   const feedHasMore = ref(false)
   const feedLoading = ref(false)
   const feedError = ref<string | null>(null)
+  const feedExpired = ref(false)
+  const feedLastLoadedAt = ref(0)
   const focusedAuthor = ref('')
+  let feedRequestSeq = 0
 
   // 首页「最近浏览」
   const recentBrowsed = ref<RecentBrowsedItem[]>([])
 
   let unlistenPlaylists: UnlistenFn | null = null
   let initialized = false
+
+  const auth = useAuthStore()
+
+  function resetMusicUpdates(clearCache = false) {
+    feedRequestSeq += 1
+    feedItems.value = []
+    feedOffset.value = ''
+    feedHasMore.value = false
+    feedLoading.value = false
+    feedError.value = null
+    feedExpired.value = false
+    feedLastLoadedAt.value = 0
+    focusedAuthor.value = ''
+    if (clearCache) {
+      try { localStorage.removeItem(FEED_CACHE_KEY) } catch { /* ignore */ }
+    }
+  }
+
+  function handleBiliAuthChanged(event: Event) {
+    const platform = (event as CustomEvent)?.detail?.platform
+    if (platform !== 'bilibili') return
+    if (!auth.bilibili.loggedIn) {
+      resetMusicUpdates(true)
+    } else {
+      // 同账号重新登录后解除过期态，允许立即重新拉取
+      feedRequestSeq += 1
+      feedLoading.value = false
+      feedExpired.value = false
+      feedError.value = null
+      feedOffset.value = ''
+      feedLastLoadedAt.value = 0
+    }
+  }
+
+  watch(
+    () => [auth.bilibili.loggedIn, auth.bilibili.nickname] as const,
+    ([loggedIn, nickname], [prevLoggedIn, prevNickname]) => {
+      if (!loggedIn) {
+        if (prevLoggedIn || feedItems.value.length > 0 || feedExpired.value) {
+          resetMusicUpdates(true)
+        }
+        return
+      }
+      if (prevNickname && nickname && prevNickname !== nickname) {
+        resetMusicUpdates(true)
+      }
+    },
+  )
 
   function loadCaches() {
     try {
@@ -193,23 +245,43 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     }
   }
 
+  function isBiliLoginError(error: unknown): boolean {
+    const text = String(error || '')
+    return text.includes('BILI_LOGIN_REQUIRED') || text.includes('BILI_RADAR_LOGIN_REQUIRED')
+  }
+
+  async function ensureMusicUpdatesLoaded() {
+    if (!auth.bilibili.loggedIn || feedLoading.value || feedExpired.value) return
+    const fresh = feedLastLoadedAt.value > 0
+      && Date.now() - feedLastLoadedAt.value < FEED_REFRESH_TTL_MS
+      && feedItems.value.length > 0
+    if (fresh) return
+    await refreshMusicUpdates(true)
+  }
+
   async function refreshMusicUpdates(force = false) {
-    const auth = useAuthStore()
     if (!auth.bilibili.loggedIn) {
-      feedError.value = null
+      resetMusicUpdates(true)
       return
     }
     if (feedLoading.value) return
-    if (!force && feedItems.value.length > 0 && feedOffset.value) return
+    const fresh = feedLastLoadedAt.value > 0
+      && Date.now() - feedLastLoadedAt.value < FEED_REFRESH_TTL_MS
+      && feedItems.value.length > 0
+      && Boolean(feedOffset.value)
+    if (!force && fresh) return
 
+    const seq = ++feedRequestSeq
     feedLoading.value = true
     feedError.value = null
+    feedExpired.value = false
     try {
       const page = await invoke<{ items: BiliMusicUpdateItem[]; offset: string; hasMore: boolean }>(
         'get_bili_music_updates',
         { offset: null, targetCount: 18 },
       )
-      if (page.items.length > 0 || feedItems.value.length === 0) {
+      if (seq !== feedRequestSeq) return
+      if (page.items.length > 0 || force || feedItems.value.length === 0) {
         feedItems.value = page.items
         try {
           localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(page.items.slice(0, 18)))
@@ -217,22 +289,37 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
       }
       feedOffset.value = page.offset || ''
       feedHasMore.value = Boolean(page.hasMore)
+      feedLastLoadedAt.value = Date.now()
     } catch (e: any) {
-      // 刷新失败不清空已有缓存（对齐手机端）
-      feedError.value = e?.toString() || '获取音乐区动态失败'
+      if (seq !== feedRequestSeq) return
+      if (isBiliLoginError(e)) {
+        feedExpired.value = true
+        feedItems.value = []
+        feedOffset.value = ''
+        feedHasMore.value = false
+        feedLastLoadedAt.value = 0
+        feedError.value = 'B 站登录已过期或尚未生效，请重新登录 B 站。'
+        try { localStorage.removeItem(FEED_CACHE_KEY) } catch { /* ignore */ }
+      } else {
+        // 刷新失败不清空已有缓存（对齐手机端）
+        feedError.value = e?.toString() || '获取音乐区动态失败'
+      }
     } finally {
-      feedLoading.value = false
+      if (seq === feedRequestSeq) feedLoading.value = false
     }
   }
 
   async function loadMoreMusicUpdates() {
-    if (feedLoading.value || !feedHasMore.value || !feedOffset.value) return
+    if (!auth.bilibili.loggedIn || feedLoading.value || !feedHasMore.value || !feedOffset.value) return
+    const seq = ++feedRequestSeq
     feedLoading.value = true
+    feedError.value = null
     try {
       const page = await invoke<{ items: BiliMusicUpdateItem[]; offset: string; hasMore: boolean }>(
         'get_bili_music_updates',
         { offset: feedOffset.value, targetCount: 12 },
       )
+      if (seq !== feedRequestSeq) return
       const byBvid = new Map<string, BiliMusicUpdateItem>()
       for (const item of [...feedItems.value, ...page.items]) {
         if (!byBvid.has(item.bvid)) byBvid.set(item.bvid, item)
@@ -240,9 +327,19 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
       feedItems.value = Array.from(byBvid.values()).sort((a, b) => b.pubdate - a.pubdate)
       feedOffset.value = page.offset || ''
       feedHasMore.value = Boolean(page.hasMore)
-    } catch { /* keep existing */ }
-    finally {
-      feedLoading.value = false
+    } catch (e: any) {
+      if (seq !== feedRequestSeq) return
+      if (isBiliLoginError(e)) {
+        feedExpired.value = true
+        feedItems.value = []
+        feedOffset.value = ''
+        feedHasMore.value = false
+        feedError.value = 'B 站登录已过期或尚未生效，请重新登录 B 站。'
+      } else {
+        feedError.value = e?.toString() || '加载更多投稿失败'
+      }
+    } finally {
+      if (seq === feedRequestSeq) feedLoading.value = false
     }
   }
 
@@ -250,6 +347,9 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     if (initialized) return
     initialized = true
     loadCaches()
+    if (typeof window !== 'undefined') {
+      window.addEventListener(AUTH_CHANGED_EVENT, handleBiliAuthChanged)
+    }
     void refreshRailPlaylists()
     try {
       unlistenPlaylists = await listen('playlists-changed', () => {
@@ -259,6 +359,9 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
   }
 
   function dispose() {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(AUTH_CHANGED_EVENT, handleBiliAuthChanged)
+    }
     if (unlistenPlaylists) {
       unlistenPlaylists()
       unlistenPlaylists = null
@@ -286,6 +389,7 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     feedHasMore,
     feedLoading,
     feedError,
+    feedExpired,
     focusedAuthor,
     recentBrowsed,
     toggleRail,
@@ -300,8 +404,10 @@ export const useMovWorkspaceStore = defineStore('movWorkspace', () => {
     removeBrowsed,
     refreshRailPlaylists,
     addTracksToPlaylist,
+    ensureMusicUpdatesLoaded,
     refreshMusicUpdates,
     loadMoreMusicUpdates,
+    resetMusicUpdates,
     init,
     dispose,
   }

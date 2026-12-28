@@ -7,7 +7,7 @@ import {
   rankRadarVideos,
   type RadarHistorySignal,
 } from '@/modules/classical/biliRadar'
-import { useAuthStore } from './auth'
+import { AUTH_CHANGED_EVENT, useAuthStore } from './auth'
 import { useHistoryStore } from './history'
 import type { BiliMusicUpdateItem } from './movWorkspace'
 
@@ -17,28 +17,49 @@ export const useBiliRadarStore = defineStore('biliRadar', () => {
   const items = ref<BiliMusicUpdateItem[]>([])
   const loading = ref(false)
   const expired = ref(false)
+  const failed = ref(false)
+  const attempted = ref(false)
   const message = ref('')
   let session = new BiliRadarSession()
   let verifiedAccount = false
   let seedCursor = 0
 
-  watch(() => [auth.bilibili.loggedIn, auth.bilibili.mid], () => {
+  function resetState() {
     session = new BiliRadarSession()
     verifiedAccount = false
     seedCursor = 0
     items.value = []
     loading.value = false
     expired.value = false
+    failed.value = false
+    attempted.value = false
     message.value = ''
+  }
+
+  watch(() => [auth.bilibili.loggedIn, auth.bilibili.nickname], () => {
+    resetState()
   }, { flush: 'sync' })
 
+  if (typeof window !== 'undefined') {
+    window.addEventListener(AUTH_CHANGED_EVENT, (event: Event) => {
+      if ((event as CustomEvent)?.detail?.platform === 'bilibili') {
+        resetState()
+      }
+    })
+  }
+
   function historySignals(): RadarHistorySignal[] {
-    return history.entries.map(entry => ({
-      bvid: entry.track.syncPayload?.bvid || (entry.track.id.startsWith('bilibili:') ? entry.track.id.slice(9) : undefined),
-      title: entry.track.title,
-      artist: entry.track.artist,
-      album: entry.track.album,
-    }))
+    return history.entries.map(entry => {
+      const payloadBvid = (entry.track.syncPayload as Record<string, unknown> | undefined)?.bvid
+      return {
+        bvid: typeof payloadBvid === 'string' && payloadBvid
+          ? payloadBvid
+          : (entry.track.id.startsWith('bilibili:') ? entry.track.id.slice(9) : undefined),
+        title: entry.track.title,
+        artist: entry.track.artist,
+        album: entry.track.album,
+      }
+    })
   }
 
   function nextSeeds(signals: RadarHistorySignal[]): string[] {
@@ -52,11 +73,20 @@ export const useBiliRadarStore = defineStore('biliRadar', () => {
     return picked
   }
 
+  async function ensureLoaded() {
+    if (!auth.bilibili.loggedIn || loading.value || expired.value || attempted.value || items.value.length > 0) {
+      return
+    }
+    await refresh()
+  }
+
   async function refresh() {
     if (!auth.bilibili.loggedIn || loading.value) return
     const current = session
     loading.value = true
+    attempted.value = true
     expired.value = false
+    failed.value = false
     message.value = ''
     const signals = historySignals()
     const seeds = nextSeeds(signals)
@@ -82,12 +112,13 @@ export const useBiliRadarStore = defineStore('biliRadar', () => {
     } catch (error) {
       if (current !== session) return
       const text = String(error || '')
-      if (text.includes('BILI_RADAR_LOGIN_REQUIRED')) {
+      if (text.includes('BILI_RADAR_LOGIN_REQUIRED') || text.includes('BILI_LOGIN_REQUIRED')) {
         verifiedAccount = false
         expired.value = true
         items.value = []
         message.value = 'B 站登录已过期或尚未生效，请重新登录 B 站后再刷新推荐。'
       } else {
+        failed.value = true
         message.value = '首页推荐加载失败，请稍后重试或检查 B 站登录状态。'
       }
     } finally {
@@ -95,5 +126,5 @@ export const useBiliRadarStore = defineStore('biliRadar', () => {
     }
   }
 
-  return { items, loading, expired, message, refresh }
+  return { items, loading, expired, failed, attempted, message, refresh, ensureLoaded }
 })

@@ -12,6 +12,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
 import { useHandoffStore } from '@/stores/handoff'
 import { useHistoryStore } from '@/stores/history'
+import { useBiliRadarStore } from '@/stores/biliRadar'
 import { useMovWorkspaceStore, type BiliMusicUpdateItem, type RecentBrowsedItem } from '@/stores/movWorkspace'
 import { useClassicalCatalogStore } from '@/stores/classicalCatalog'
 import {
@@ -34,13 +35,13 @@ const auth = useAuthStore()
 const recommend = useRecommendStore()
 const history = useHistoryStore()
 const handoff = useHandoffStore()
-onActivated(() => { void handoff.refresh() })
 const ws = useMovWorkspaceStore()
+const radar = useBiliRadarStore()
 const classical = useClassicalCatalogStore()
 
 const recordingActions = ref<InstanceType<typeof MovRecordingActions> | null>(null)
 
-// 首页「新更新」UP 主筛选弹层
+// 首页「更新」UP 主筛选弹层
 const showAuthorPicker = ref(false)
 
 const feedAuthors = computed(() => {
@@ -58,6 +59,13 @@ const homeFeedItems = computed(() => {
     : ws.feedItems
   return list.slice(0, 4)
 })
+
+const homeRadarItems = computed(() => radar.items.slice(0, 4))
+
+function playAllRadar() {
+  if (!radar.items.length) return
+  void player.playAll(radar.items.map(feedItemToTrack))
+}
 
 // 首页「最近浏览」分页（每页 3 张）
 const browsedPage = ref(0)
@@ -200,13 +208,17 @@ function openLocalPlaylist(pl: { id: number; name: string; track_count: number; 
   void router.push({ name: 'local-playlist', params: { id: pl.id } })
 }
 
+function syncBiliHomePanels() {
+  if (!auth.bilibili.loggedIn) return
+  if (!recommend.userPlaylists.bilibili?.length) void recommend.fetchUserPlaylists('bilibili')
+  void ws.ensureMusicUpdatesLoaded()
+  void radar.ensureLoaded()
+}
+
 onMounted(() => {
   if (library.tracks.length === 0) library.restoreLastScan()
   void ws.refreshRailPlaylists()
-  if (auth.bilibili.loggedIn) {
-    if (!recommend.userPlaylists.bilibili?.length) void recommend.fetchUserPlaylists('bilibili')
-    if (ws.feedItems.length === 0) void ws.refreshMusicUpdates()
-  }
+  syncBiliHomePanels()
   if (auth.netease.loggedIn && !recommend.userPlaylists.netease?.length) {
     void recommend.fetchUserPlaylists('netease')
   }
@@ -215,10 +227,16 @@ onMounted(() => {
   }
 })
 
+onActivated(() => {
+  void handoff.refresh()
+  syncBiliHomePanels()
+})
+
 watch(() => auth.bilibili.loggedIn, (loggedIn) => {
   if (loggedIn) {
     void recommend.fetchUserPlaylists('bilibili')
-    void ws.refreshMusicUpdates()
+    void ws.ensureMusicUpdatesLoaded()
+    void radar.ensureLoaded()
   }
 })
 watch(() => auth.netease.loggedIn, (loggedIn) => {
@@ -232,11 +250,11 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
 <template>
   <div class="mov-home">
     <div class="dash">
-      <!-- 1. 左上：新更新（B 站关注 UP 主音乐区投稿） -->
+      <!-- 1. 左上：更新（B 站关注 UP 主音乐区投稿，对齐安卓「更新」） -->
       <section class="panel">
         <div class="panel-head">
           <div class="panel-title-group">
-            <h2>新更新</h2>
+            <h2>更新</h2>
             <span v-if="ws.focusedAuthor" class="focus-chip" @click="ws.focusedAuthor = ''">
               {{ ws.focusedAuthor }} ×
             </span>
@@ -244,9 +262,9 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
           <div class="panel-ops">
             <button
               class="op-icon"
-              title="按 UP 主筛选"
+              title="只看某位 UP 主"
               :class="{ on: Boolean(ws.focusedAuthor) }"
-              :disabled="feedAuthors.length === 0"
+              :disabled="!auth.bilibili.loggedIn || feedAuthors.length === 0"
               @click="showAuthorPicker = true"
             >
               <MovIcon name="filter" :size="15" />
@@ -259,9 +277,6 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
             >
               <MovIcon name="refresh" :size="15" />
             </button>
-            <button class="more-link radar-link" @click="router.push({ name: 'bili-radar' })">
-              古典雷达
-            </button>
             <button class="more-link" @click="router.push({ name: 'music-feed' })">
               <span>全部</span>
               <MovIcon name="right" :size="15" />
@@ -270,12 +285,22 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
         </div>
 
         <div v-if="!auth.bilibili.loggedIn" class="panel-empty">
-          <p>登录 B 站账号后，自动同步关注 UP 主的最新音乐区投稿。</p>
+          <p>登录哔哩哔哩，查看关注的 UP 主音乐区投稿。</p>
           <button class="subtle-btn" @click="router.push({ name: 'settings' })">前往账号设置</button>
+        </div>
+
+        <div v-else-if="ws.feedExpired" class="panel-empty">
+          <p>{{ ws.feedError || '请重新登录哔哩哔哩' }}</p>
+          <button class="subtle-btn" @click="router.push({ name: 'settings' })">前往重新登录</button>
         </div>
 
         <div v-else-if="ws.feedLoading && homeFeedItems.length === 0" class="panel-empty">
           <p>正在获取关注 UP 主的音乐区投稿…</p>
+        </div>
+
+        <div v-else-if="homeFeedItems.length === 0 && ws.focusedAuthor" class="panel-empty">
+          <p>「{{ ws.focusedAuthor }}」近期暂无音乐区投稿</p>
+          <button class="subtle-btn" @click="ws.focusedAuthor = ''">查看全部关注</button>
         </div>
 
         <div v-else-if="homeFeedItems.length === 0" class="panel-empty">
@@ -315,55 +340,90 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
         </div>
       </section>
 
-      <!-- 2. 右上：最近浏览（3 列卡片 + 翻页） -->
+      <!-- 2. 右上：推荐（来自 B 站的古典音乐推荐 / 古典雷达，对齐安卓「推荐」） -->
       <section class="panel">
         <div class="panel-head">
-          <h2>{{ ws.recentBrowsed.length > 0 ? '最近浏览' : '收藏夹与歌单' }}</h2>
+          <div class="panel-title-group">
+            <h2>推荐</h2>
+          </div>
           <div class="panel-ops">
             <button
-              class="op-icon"
-              title="上一页"
-              :disabled="browsedPage <= 0"
-              @click="browsedPage = Math.max(0, browsedPage - 1)"
+              v-if="auth.bilibili.loggedIn && radar.items.length > 0"
+              class="more-link radar-link"
+              @click="playAllRadar"
             >
-              <MovIcon name="left" :size="15" />
+              全部播放
             </button>
             <button
               class="op-icon"
-              title="下一页"
-              :disabled="browsedPage >= browsedTotalPages - 1"
-              @click="browsedPage = Math.min(browsedTotalPages - 1, browsedPage + 1)"
+              title="换一批推荐"
+              :disabled="radar.loading || !auth.bilibili.loggedIn"
+              @click="radar.refresh()"
             >
+              <MovIcon name="refresh" :size="15" />
+            </button>
+            <button class="more-link" @click="router.push({ name: 'bili-radar' })">
+              <span>{{ radar.items.length > 0 ? '全部' : '查看' }}</span>
               <MovIcon name="right" :size="15" />
             </button>
           </div>
         </div>
 
-        <div v-if="browsedVisible.length === 0" class="panel-empty">
-          <p>打开过的歌单、收藏夹和专辑会固定在这里，方便随时续听。</p>
-          <button class="subtle-btn" @click="router.push({ name: 'library' })">浏览媒体库</button>
+        <div v-if="!auth.bilibili.loggedIn" class="panel-empty">
+          <p>登录哔哩哔哩，从你的首页推荐与收听历史中发现古典音乐视频。</p>
+          <button class="subtle-btn" @click="router.push({ name: 'settings' })">前往账号设置</button>
         </div>
 
-        <div v-else class="card-grid3">
-          <button
-            v-for="item in browsedVisible"
-            :key="item.key"
-            class="sq-card"
-            @click="openBrowsed(item)"
-          >
-            <div class="sq-cover">
-              <BilibiliCoverImage v-if="item.coverUrl" :src="toBiliThumb(item.coverUrl, '@320w_320h_1c.webp')" loading="lazy">
-                <MovIcon name="queue" :size="24" />
-              </BilibiliCoverImage>
-              <MovIcon v-else name="queue" :size="24" />
-            </div>
-            <div class="sq-title mov-trunc" :title="item.title">{{ item.title }}</div>
-            <div class="sq-sub mov-trunc">{{ item.subtitle }}</div>
+        <div v-else-if="radar.expired" class="panel-empty">
+          <p>{{ radar.message || '请重新登录哔哩哔哩' }}</p>
+          <button class="subtle-btn" @click="router.push({ name: 'settings' })">前往重新登录</button>
+        </div>
+
+        <div v-else-if="radar.loading && homeRadarItems.length === 0" class="panel-empty">
+          <p>正在筛选来自哔哩哔哩的古典音乐推荐…</p>
+        </div>
+
+        <div v-else-if="homeRadarItems.length === 0" class="panel-empty">
+          <p>{{ radar.message || '来自哔哩哔哩的古典音乐视频' }}</p>
+          <button class="subtle-btn" :disabled="radar.loading" @click="radar.refresh()">
+            {{ radar.failed ? '重试' : '换一批' }}
           </button>
+        </div>
+
+        <div v-else class="feed-list">
+          <p v-if="radar.message" class="panel-note" role="status">{{ radar.message }}</p>
+          <div
+            v-for="item in homeRadarItems"
+            :key="item.bvid"
+            class="feed-item"
+            tabindex="0"
+            @pointerdown.left="recordingActions?.prepare(item.bvid)"
+            @dblclick="recordingActions?.activate(feedItemToTrack(item))"
+            @keydown.enter.self.prevent="recordingActions?.activate(feedItemToTrack(item))"
+            @contextmenu.prevent="recordingActions?.openMenu($event, feedItemToTrack(item))"
+          >
+            <div class="feed-thumb">
+              <BilibiliCoverImage v-if="item.cover" :src="toBiliThumb(item.cover)" loading="lazy">
+                <MovIcon name="equal" :size="16" />
+              </BilibiliCoverImage>
+              <MovIcon v-else name="equal" :size="16" />
+              <MovSourceMark source="bilibili" badge />
+            </div>
+            <div class="feed-info">
+              <div class="feed-title mov-trunc" :title="item.title">{{ feedDisplay(item).title }}</div>
+              <div class="feed-meta mov-trunc">
+                {{ feedDisplay(item).meta }}
+                <template v-if="item.durationMs > 0"> · {{ formatTrackDuration(item.durationMs) }}</template>
+                <template v-if="item.pubdate"> · {{ formatPubDate(item.pubdate) }}</template>
+              </div>
+            </div>
+            <MovRowMenu :busy="!!recordingActions?.pending && recordingActions.pending === item.bvid"
+              @open="recordingActions?.openMenu($event, feedItemToTrack(item))" />
+          </div>
         </div>
       </section>
 
-      <!-- 3. 左下：最近播放（紧凑列表 + B 站外链 + 收藏） -->
+      <!-- 3. 左中：最近播放（紧凑列表 + B 站外链 + 收藏） -->
       <section class="panel">
         <div class="panel-head">
           <h2>最近播放</h2>
@@ -422,8 +482,56 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
         </div>
       </section>
 
-      <!-- 4. 右下：我的歌单（3 列方形封面卡） -->
+      <!-- 4. 右中：最近浏览（3 列卡片 + 翻页） -->
       <section class="panel">
+        <div class="panel-head">
+          <h2>{{ ws.recentBrowsed.length > 0 ? '最近浏览' : '收藏夹与歌单' }}</h2>
+          <div class="panel-ops">
+            <button
+              class="op-icon"
+              title="上一页"
+              :disabled="browsedPage <= 0"
+              @click="browsedPage = Math.max(0, browsedPage - 1)"
+            >
+              <MovIcon name="left" :size="15" />
+            </button>
+            <button
+              class="op-icon"
+              title="下一页"
+              :disabled="browsedPage >= browsedTotalPages - 1"
+              @click="browsedPage = Math.min(browsedTotalPages - 1, browsedPage + 1)"
+            >
+              <MovIcon name="right" :size="15" />
+            </button>
+          </div>
+        </div>
+
+        <div v-if="browsedVisible.length === 0" class="panel-empty">
+          <p>打开过的歌单、收藏夹和专辑会固定在这里，方便随时续听。</p>
+          <button class="subtle-btn" @click="router.push({ name: 'library' })">浏览媒体库</button>
+        </div>
+
+        <div v-else class="card-grid3">
+          <button
+            v-for="item in browsedVisible"
+            :key="item.key"
+            class="sq-card"
+            @click="openBrowsed(item)"
+          >
+            <div class="sq-cover">
+              <BilibiliCoverImage v-if="item.coverUrl" :src="toBiliThumb(item.coverUrl, '@320w_320h_1c.webp')" loading="lazy">
+                <MovIcon name="queue" :size="24" />
+              </BilibiliCoverImage>
+              <MovIcon v-else name="queue" :size="24" />
+            </div>
+            <div class="sq-title mov-trunc" :title="item.title">{{ item.title }}</div>
+            <div class="sq-sub mov-trunc">{{ item.subtitle }}</div>
+          </button>
+        </div>
+      </section>
+
+      <!-- 5. 底部通栏：我的歌单（6 列方形封面卡） -->
+      <section class="panel panel-wide">
         <div class="panel-head">
           <h2>我的歌单</h2>
           <div class="panel-ops">
@@ -439,7 +547,7 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
           <button class="subtle-btn" @click="router.push({ name: 'library' })">打开媒体库</button>
         </div>
 
-        <div v-else class="card-grid3">
+        <div v-else class="card-grid6">
           <button
             v-for="pl in myPlaylists"
             :key="pl.id"
@@ -464,7 +572,7 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
       <div v-if="showAuthorPicker" class="mov-modal-backdrop" @click.self="showAuthorPicker = false">
         <div class="mov-modal-card">
           <div class="mov-modal-head">
-            <h3>按 UP 主筛选新更新</h3>
+            <h3>只看某位 UP 主</h3>
             <button class="mov-modal-close" @click="showAuthorPicker = false">
               <MovIcon name="close" :size="18" />
             </button>
@@ -514,6 +622,17 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+.panel-wide {
+  grid-column: 1 / -1;
+}
+
+.panel-note {
+  margin: 0 0 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--mov-sub);
 }
 
 .panel-head {
@@ -706,10 +825,16 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
   margin-top: 3px;
 }
 
-/* 右上 & 右下：3 列方形封面网格 */
+/* 最近浏览：3 列方形封面网格；我的歌单：通栏 6 列网格 */
 .card-grid3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.card-grid6 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -880,6 +1005,12 @@ watch(() => auth.youtube.loggedIn, (loggedIn) => {
   small {
     color: var(--mov-sub);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (max-width: 1180px) {
+  .card-grid6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

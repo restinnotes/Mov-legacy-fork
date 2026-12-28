@@ -853,7 +853,9 @@ impl BiliClient {
         let mut has_more = true;
         let mut accepted: Vec<BiliMusicUpdateItem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let max_pages = if offset.is_empty() { 4 } else { 2 };
+        let mut total_candidates: usize = 0;
+        let mut total_partition_failures: usize = 0;
+        let max_pages = if offset.is_empty() { 6 } else { 3 };
 
         for _ in 0..max_pages {
             if !has_more || accepted.len() >= target_count {
@@ -882,7 +884,11 @@ impl BiliClient {
                 })
                 .await?;
             let body: Value = parse_json_response(resp, "bilibili dynamic feed").await?;
-            if body["code"].as_i64() != Some(0) {
+            let code = body["code"].as_i64().unwrap_or(-1);
+            if code == -101 {
+                return Err(AppError::Other("BILI_LOGIN_REQUIRED".into()));
+            }
+            if code != 0 {
                 return Err(AppError::Api(format!("Bili dynamic feed error: {}", body["message"])));
             }
             let data = &body["data"];
@@ -934,7 +940,10 @@ impl BiliClient {
                 }
             }
 
+            total_candidates += candidates.len();
+
             // 分批 4 并发检查分区（并走内存分区缓存），对齐 Android PARTITION_CONCURRENCY = 4
+            // 处理完当前页全部候选后再判断是否达到 target_count，避免 offset 已翻页却丢弃页尾视频
             for chunk in candidates.chunks(4) {
                 let mut futs = Vec::with_capacity(chunk.len());
                 for cand in chunk {
@@ -970,21 +979,27 @@ impl BiliClient {
                 }
                 let results = futures_util::future::join_all(futs).await;
                 for (cand, res) in chunk.iter().zip(results) {
-                    if let Some((is_music, part_name, pubdate)) = res {
-                        if is_music {
-                            let mut item = cand.clone();
-                            item.partition_name = part_name;
-                            if item.pubdate <= 0 && pubdate > 0 {
-                                item.pubdate = pubdate;
+                    match res {
+                        Some((is_music, part_name, pubdate)) => {
+                            if is_music {
+                                let mut item = cand.clone();
+                                item.partition_name = part_name;
+                                if item.pubdate <= 0 && pubdate > 0 {
+                                    item.pubdate = pubdate;
+                                }
+                                accepted.push(item);
                             }
-                            accepted.push(item);
+                        }
+                        None => {
+                            total_partition_failures += 1;
                         }
                     }
                 }
-                if accepted.len() >= target_count {
-                    break;
-                }
             }
+        }
+
+        if total_candidates > 0 && accepted.is_empty() && total_partition_failures >= total_candidates {
+            return Err(AppError::Api("无法校验视频分区，请稍后重试".into()));
         }
 
         accepted.sort_by_key(|item| std::cmp::Reverse(item.pubdate));
