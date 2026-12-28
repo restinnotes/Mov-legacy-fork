@@ -1,17 +1,9 @@
-# Neri Classical Desktop
+# Mov. Desktop
 
-This Windows x64 build is a Classical Low Power flavor of NeriPlayer Desktop.
+The Windows x64 build uses the Classical Low Power profile. The existing Tauri identifier is retained so upgrades keep their application settings and WebView data.
 
-## Identity
-
-- Product: `Neri Classical Desktop`
-- Tauri identifier: `moe.ouom.neriplayer.classical.desktop`
-- Target: `x86_64-pc-windows-msvc`
-- Installers: NSIS `.exe` and Windows Installer `.msi`
-
-The separate identifier keeps application data, credentials, cookies, protocol
-registration, and single-instance handling isolated from an upstream NeriPlayer
-Desktop installation.
+- Target `x86_64-pc-windows-msvc`
+- Installers NSIS `.exe` and Windows Installer `.msi`
 
 ## Classical Low Power Behavior
 

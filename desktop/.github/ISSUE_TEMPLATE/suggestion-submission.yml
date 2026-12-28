@@ -73,7 +73,7 @@ body:
     attributes:
       label: 提交前确认 / Confirmation
       options:
-        - label: 我已搜索 [Issue Tracker](https://github.com/cwuom/NeriPlayer-Desktop/issues)，没有发现相同或高度相似的建议 / I searched the Issue Tracker and found no duplicate suggestion
+        - label: 我已搜索 [Issue Tracker](https://github.com/restinnotes/Mov/issues)，没有发现相同或高度相似的建议 / I searched the Issue Tracker and found no duplicate suggestion
           required: true
         - label: 我已清楚说明当前痛点和预期改善 / I clearly described the current pain point and expected improvement
           required: true

@@ -1,8 +1,8 @@
 [English](./CONTRIBUTING_EN.md) | [中文](./CONTRIBUTING.md)
 
-## Contributing to NeriPlayer Desktop / 贡献指南
+## Contributing to Mov. Desktop / 贡献指南
 
-感谢你愿意为 NeriPlayer Desktop 做出贡献。
+感谢你愿意为 Mov. Desktop 做出贡献。
 本文描述**当前桌面客户端的真实实现**，
 请以源码和运行行为为准同步维护文档。
 
@@ -16,8 +16,7 @@
 
 ### 项目定位 / Scope
 
-- NeriPlayer Desktop 是 NeriPlayer (Android) 的 **Tauri 2 桌面移植**，
-  不是公共云端曲库服务。
+- Mov. 桌面端基于 **Tauri 2**，与 Mov. 安卓端共用同步协议。
 - 在线内容能力来自 **网易云音乐**、**QQ 音乐**、**Bilibili** 与
   **YouTube Music**；歌词补全额外接入 **LRCLIB**。
 - 数据默认保存在本地；GitHub / WebDAV 同步是**可选能力**，
@@ -74,7 +73,7 @@
   `git submodule update --init --recursive`。
 - 构建会读取 Git 短提交生成版本名，本地请确保已安装 Git。
 - `pnpm tauri` 实际经由 `scripts/run-tauri.mjs` 转发，
-  该脚本负责注入 `NERI_BUILD_EPOCH` 供 `src-tauri/build.rs`
+  该脚本负责注入 `MOV_BUILD_EPOCH` 供 `src-tauri/build.rs`
   生成可复现的构建时间戳。
 
 ---
@@ -82,8 +81,8 @@
 ### 快速开始 / Quick Start
 
 ```bash
-git clone --recursive https://github.com/cwuom/NeriPlayer-Desktop.git
-cd NeriPlayer-Desktop
+git clone --recursive https://github.com/restinnotes/Mov.git
+cd Mov/desktop
 pnpm install
 
 pnpm tauri dev      # 完整应用（Vite :1420 + Rust shell）
@@ -394,7 +393,7 @@ Commit 信息遵循 Conventional Commits，
 
 ### 沟通方式 / Communication
 
-- [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues)：
+- [Issues](https://github.com/restinnotes/Mov/issues)：
   缺陷、功能建议、讨论
 - [README.md](./README.md)：功能与使用说明
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)：社区行为准则

@@ -1,8 +1,8 @@
 [English](./CONTRIBUTING_EN.md) | [中文](./CONTRIBUTING.md)
 
-## Contributing to NeriPlayer Desktop
+## Contributing to Mov. Desktop
 
-Thanks for contributing to NeriPlayer Desktop. This document describes
+Thanks for contributing to Mov. Desktop. This document describes
 **the actual current implementation of the desktop client** — keep it in
 sync with the source code and runtime behavior.
 
@@ -18,8 +18,7 @@ sync with the source code and runtime behavior.
 
 ### Scope
 
-- NeriPlayer Desktop is the **Tauri 2 desktop port** of NeriPlayer
-  (Android), not a public cloud music service.
+- Mov. Desktop uses **Tauri 2** and shares its sync protocol with Mov. for Android.
 - Online content comes from **NetEase Cloud Music**, **QQ Music**,
   **Bilibili**, and **YouTube Music**; lyric completion also uses
   **LRCLIB**.
@@ -79,7 +78,7 @@ Notes:
 - The build reads the Git short commit for the version name — make sure
   Git is installed.
 - `pnpm tauri` is forwarded through `scripts/run-tauri.mjs`, which
-  injects `NERI_BUILD_EPOCH` so `src-tauri/build.rs` can generate a
+  injects `MOV_BUILD_EPOCH` so `src-tauri/build.rs` can generate a
   reproducible build timestamp.
 
 ---
@@ -87,8 +86,8 @@ Notes:
 ### Quick Start
 
 ```bash
-git clone --recursive https://github.com/cwuom/NeriPlayer-Desktop.git
-cd NeriPlayer-Desktop
+git clone --recursive https://github.com/restinnotes/Mov.git
+cd Mov/desktop
 pnpm install
 
 pnpm tauri dev      # full app (Vite :1420 + Rust shell)
@@ -405,7 +404,7 @@ Commit messages follow Conventional Commits, e.g.
 
 ### Communication
 
-- [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues): bugs,
+- [Issues](https://github.com/restinnotes/Mov/issues): bugs,
   feature requests, discussion
 - [README_EN.md](./README_EN.md): features and usage
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md): community standards

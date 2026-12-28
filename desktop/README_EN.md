@@ -1,51 +1,10 @@
 [English](./README_EN.md) | [中文](./README.md)
 
-<h1 align="center">NeriPlayer Desktop</h1>
+<h1 align="center">Mov. Desktop</h1>
 
-<div align="center">
+<p align="center"><img src="app-icon.png" width="128" alt="Mov."></p>
 
-<h3>✨ Multi-source streaming, local control, rich lyrics, and self-hosted sync — on Windows / macOS / Linux 🎵</h3>
-
-<p>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
-    <img alt="Downloads" src="https://img.shields.io/github/downloads/cwuom/NeriPlayer-Desktop/total?style=social" />
-  </a>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
-    <img alt="Release" src="https://img.shields.io/github/v/release/cwuom/NeriPlayer-Desktop?include_prereleases&label=Release" />
-  </a>
-  <img alt="Platforms" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-desktop-4C8BF5" />
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml">
-    <img alt="CI" src="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml/badge.svg" />
-  </a>
-  <a href="./LICENSE">
-    <img alt="License" src="https://img.shields.io/badge/License-MIT-green" />
-  </a>
-  <a href="https://t.me/ouom_pub">
-    <img alt="Telegram" src="https://img.shields.io/badge/Telegram-@ouom__pub-blue" />
-  </a>
-</p>
-
-<p>
-  <img src="app-icon.png" width="200" alt="NeriPlayer Desktop logo" />
-</p>
-
-<p>
-The project name and icon are inspired by "Kazamata Neri" from
-"星空鉄道とシロの旅".
-</p>
-
-<p>
-NeriPlayer Desktop is the desktop port of
-<a href="https://github.com/cwuom/NeriPlayer">NeriPlayer (Android)</a>,
-built with <strong>Tauri 2 + Vue 3 + Rust</strong>. It shares the same
-cloud-sync and Listen Together protocols with the Android app, and focuses
-on multi-source exploration, online playback, local control, and
-user-owned data.
-</p>
-
-🚧 <strong>Work in progress</strong>
-
-</div>
+Mov. Desktop is a classical music player for Windows built with Tauri 2, Vue 3 and Rust. It shares playlists and listening history with Mov. for Android.
 
 > [!CAUTION]
 > **Project & documentation status (read this first)**
@@ -76,7 +35,7 @@ user-owned data.
 ---
 
 > [!NOTE]
-> NeriPlayer Desktop does not provide a public cloud music library or media
+> Mov. Desktop does not provide a public cloud music library or media
 > distribution service. Online audio capabilities depend on your
 > authorization on third-party platforms. VIP or restricted content still
 > follows the original platform rules.
@@ -94,7 +53,7 @@ If you care about how this relates to the Android app, jump to
 [Relationship with the Android app](#relationship-with-the-android-app).
 
 ```text
-NeriPlayer Desktop
+Mov. Desktop
 ├── Multi-source playback: NetEase / QQ Music / Bilibili / YouTube Music + local files
 ├── Local-first data: playlists, favorites, recent plays, stats, downloads, settings
 ├── User-owned sync: GitHub / WebDAV metadata sync (interoperable with Android)
@@ -106,7 +65,7 @@ NeriPlayer Desktop
 
 ## About
 
-NeriPlayer Desktop is a **Tauri 2** application: a **Vue 3** frontend and a
+Mov. Desktop is a **Tauri 2** application: a **Vue 3** frontend and a
 **Rust** backend communicate over the IPC bridge. The Rust side owns audio
 playback, all platform network requests, request signing/crypto, the
 filesystem, and cloud sync; the frontend never talks to music platforms
@@ -184,31 +143,11 @@ Current positioning:
 
 ## Getting Started
 
-### a. Download a Release (recommended)
+### Windows installer
 
-1. Go to [GitHub Releases](https://github.com/cwuom/NeriPlayer-Desktop/releases)
-2. Pick your installer:
+Download the x64 installer from the [Mov. download page](https://mov-download.pages.dev/). Windows 10 and 11 require the WebView2 runtime.
 
-| Platform | Asset | Notes |
-| --- | --- | --- |
-| Windows | `.msi` / `.exe` (NSIS) | x64; needs the WebView2 runtime (bundled with Win10/11) |
-| macOS (Apple Silicon) | `*-adhoc.dmg` (arm64) | macOS 11.0+ |
-| macOS (Intel) | `*-adhoc.dmg` (x64) | macOS 10.15+ |
-| Linux | `.deb` / `.rpm` / `.AppImage.tar.gz` | x64; requires WebKitGTK 4.1 |
-
-> [!IMPORTANT]
-> macOS builds are ad-hoc signed (not notarized). If Gatekeeper blocks the
-> first launch, right-click → Open in Finder, or run
-> `xattr -cr /Applications/NeriPlayer.app` and start again.
-> Windows installers are unsigned; a SmartScreen prompt is expected.
-
-### b. Download a CI build
-
-Grab the latest successful artifacts from the `Artifacts` workflow on
-[GitHub Actions](https://github.com/cwuom/NeriPlayer-Desktop/actions)
-(`NeriPlayer-Windows-x64 / macOS-arm64 / macOS-x64 / Linux-x64`).
-
-### c. Build locally
+### Build locally
 
 Prerequisites: **Node.js 20+**, **pnpm 9.15.9** (`corepack enable`),
 **Rust 1.95.0** (pinned by `rust-toolchain.toml`), plus platform deps:
@@ -224,8 +163,8 @@ Prerequisites: **Node.js 20+**, **pnpm 9.15.9** (`corepack enable`),
 Build steps:
 
 ```bash
-git clone --recursive https://github.com/cwuom/NeriPlayer-Desktop.git
-cd NeriPlayer-Desktop
+git clone --recursive https://github.com/restinnotes/Mov.git
+cd Mov/desktop
 pnpm install
 pnpm tauri dev      # development run (Vite :1420 + Rust shell)
 pnpm tauri build    # production bundle -> src-tauri/target/release/bundle/
@@ -343,7 +282,7 @@ the sidebar.
 ## Relationship with the Android app
 
 The desktop app deliberately mirrors
-[NeriPlayer (Android)](https://github.com/cwuom/NeriPlayer):
+[Mov. Android](../app):
 
 - **Sync interop**: ProtoBuf tags align one-to-one with Android's
   `SyncDataModels.kt` `@ProtoNumber`s; the same GitHub repo / WebDAV
@@ -467,7 +406,7 @@ file an issue when the two apps disagree.
 
 ## Cloud Sync (GitHub / WebDAV)
 
-NeriPlayer Desktop syncs local metadata to **your own GitHub repository**
+Mov. Desktop syncs local metadata to **your own GitHub repository**
 or a WebDAV remote file. Configure it under Settings → Backup & Sync.
 
 Synced objects:
@@ -561,7 +500,7 @@ feedback; no fixed schedule is promised.
   Settings); a `Debug` page appears in the sidebar.
 - The Debug page shows live logs and crash reports and can export a
   debug report; Settings → Logs enables persistent file logging.
-- File an [Issue](https://github.com/cwuom/NeriPlayer-Desktop/issues)
+- File an [Issue](https://github.com/restinnotes/Mov/issues)
   with your OS and version, the app version (copyable from Settings),
   reproduction steps, and key logs.
 
@@ -617,6 +556,10 @@ feedback; no fixed schedule is promised.
 
 <table>
 <tr>
+  <td><a href="https://github.com/cwuom/NeriPlayer-Desktop">NeriPlayer Desktop</a></td>
+  <td>Upstream desktop project</td>
+</tr>
+<tr>
   <td><a href="https://github.com/cwuom/NeriPlayer">NeriPlayer (Android)</a></td>
   <td>✨ A native Android audio player that combines multi-source streaming, local control, rich lyrics, and self-hosted sync 🎵</td>
 </tr>
@@ -660,7 +603,7 @@ feedback; no fixed schedule is promised.
 
 ## License
 
-NeriPlayer Desktop is released under the **MIT** license. See
+Mov. Desktop is released under the **MIT** license. See
 [LICENSE](./LICENSE) for the full terms.
 
 > The Android app is licensed under GPL-3.0; the two repositories are

@@ -1,49 +1,10 @@
 [English](./README_EN.md) | [中文](./README.md)
 
-<h1 align="center">NeriPlayer Desktop</h1>
+<h1 align="center">Mov. Desktop</h1>
 
-<div align="center">
+<p align="center"><img src="app-icon.png" width="128" alt="Mov."></p>
 
-<h3>✨ 把多源在线播放、本地管理、歌词体验和自建同步带到 Windows / macOS / Linux 🎵</h3>
-
-<p>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
-    <img alt="Downloads" src="https://img.shields.io/github/downloads/cwuom/NeriPlayer-Desktop/total?style=social" />
-  </a>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
-    <img alt="Release" src="https://img.shields.io/github/v/release/cwuom/NeriPlayer-Desktop?include_prereleases&label=Release" />
-  </a>
-  <img alt="Platforms" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-desktop-4C8BF5" />
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml">
-    <img alt="CI" src="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml/badge.svg" />
-  </a>
-  <a href="./LICENSE">
-    <img alt="License" src="https://img.shields.io/badge/License-MIT-green" />
-  </a>
-  <a href="https://t.me/ouom_pub">
-    <img alt="Telegram" src="https://img.shields.io/badge/Telegram-@ouom__pub-blue" />
-  </a>
-</p>
-
-<p>
-  <img src="app-icon.png" width="200" alt="NeriPlayer Desktop logo" />
-</p>
-
-<p>
-本项目的名称及图标灵感来源于《星空鉄道とシロの旅》中的角色「风又音理」。
-</p>
-
-<p>
-NeriPlayer Desktop 是
-<a href="https://github.com/cwuom/NeriPlayer">NeriPlayer (Android)</a>
-的桌面移植，基于 <strong>Tauri 2 + Vue 3 + Rust</strong> 构建，
-与 Android 端共享同一套云同步协议与一起听协议，
-围绕「多源探索、在线播放、本地可控、数据自持」持续打磨。
-</p>
-
-🚧 <strong>开发中 / Work in progress</strong>
-
-</div>
+Mov. 桌面端是为古典乐迷设计的 Windows 播放器，使用 Tauri 2、Vue 3 和 Rust 构建。歌单和收听历史可以与 Mov. 安卓端同步。
 
 > [!CAUTION]
 > **项目与文档状态声明（请先阅读）**
@@ -67,7 +28,7 @@ NeriPlayer Desktop 是
 ---
 
 > [!NOTE]
-> NeriPlayer Desktop 不提供公共云端曲库或媒体分发服务。
+> Mov. Desktop 不提供公共云端曲库或媒体分发服务。
 > 在线音频能力依赖用户在第三方平台上的账号授权，
 > 会员或受限内容仍需遵循原平台规则。
 
@@ -83,7 +44,7 @@ NeriPlayer Desktop 是
 [与 Android 端的关系](#与-android-端的关系--relationship-with-the-android-app)。
 
 ```text
-NeriPlayer Desktop
+Mov. Desktop
 ├── 多源在线播放：网易云 / QQ 音乐 / Bilibili / YouTube Music + 本地文件
 ├── 本地优先数据：歌单、收藏、最近播放、播放统计、下载、设置
 ├── 可选自有同步：GitHub / WebDAV 元数据同步（与 Android 端互通）
@@ -95,7 +56,7 @@ NeriPlayer Desktop
 
 ## 项目简介 / About
 
-NeriPlayer Desktop 是一个 **Tauri 2** 桌面应用：**Vue 3** 前端与 **Rust**
+Mov. Desktop 是一个 **Tauri 2** 桌面应用：**Vue 3** 前端与 **Rust**
 后端两个进程通过 IPC 桥通信。Rust 侧独占音频播放、全部平台网络请求、
 请求签名/加密、文件系统与云同步；前端从不直接访问音乐平台。
 
@@ -161,31 +122,11 @@ NeriPlayer Desktop 是一个 **Tauri 2** 桌面应用：**Vue 3** 前端与 **Ru
 
 ## 快速体验 / Getting Started
 
-### a. 下载 Release 版本（推荐）
+### Windows 安装包
 
-1. 前往 [GitHub Releases](https://github.com/cwuom/NeriPlayer-Desktop/releases)
-2. 如何选择安装包？
+在 [Mov. 下载页](https://mov-download.pages.dev/) 下载 x64 安装包。Windows 10 和 11 需要 WebView2 运行时。
 
-| 平台 | 产物 | 说明 |
-| --- | --- | --- |
-| Windows | `.msi` / `.exe` (NSIS) | x64，需要 WebView2 运行时（Win10/11 通常已内置） |
-| macOS (Apple Silicon) | `*-adhoc.dmg` (arm64) | macOS 11.0+ |
-| macOS (Intel) | `*-adhoc.dmg` (x64) | macOS 10.15+ |
-| Linux | `.deb` / `.rpm` / `.AppImage.tar.gz` | x64，依赖 WebKitGTK 4.1 |
-
-> [!IMPORTANT]
-> macOS 安装包为 ad-hoc 签名（未经公证）。首次打开如被 Gatekeeper 拦截，
-> 请在访达中右键 → 打开，或执行
-> `xattr -cr /Applications/NeriPlayer.app` 后再启动。
-> Windows 安装包未做代码签名，SmartScreen 提示属预期现象。
-
-### b. 下载 CI 版本
-
-前往 [GitHub Actions](https://github.com/cwuom/NeriPlayer-Desktop/actions)
-的 `Artifacts` 工作流，下载最近一次成功构建的四平台产物
-（`NeriPlayer-Windows-x64 / macOS-arm64 / macOS-x64 / Linux-x64`）。
-
-### c. 本地构建
+### 本地构建
 
 前置要求：**Node.js 20+**、**pnpm 9.15.9**（`corepack enable` 即可）、
 **Rust 1.95.0**（`rust-toolchain.toml` 会自动固定），以及平台依赖：
@@ -201,8 +142,8 @@ NeriPlayer Desktop 是一个 **Tauri 2** 桌面应用：**Vue 3** 前端与 **Ru
 构建步骤：
 
 ```bash
-git clone --recursive https://github.com/cwuom/NeriPlayer-Desktop.git
-cd NeriPlayer-Desktop
+git clone --recursive https://github.com/restinnotes/Mov.git
+cd Mov/desktop
 pnpm install
 pnpm tauri dev      # 开发运行（Vite :1420 + Rust shell）
 pnpm tauri build    # 生产打包，产物在 src-tauri/target/release/bundle/
@@ -309,7 +250,7 @@ pnpm tauri build    # 生产打包，产物在 src-tauri/target/release/bundle/
 
 ## 与 Android 端的关系 / Relationship with the Android app
 
-桌面端刻意保持与 [NeriPlayer (Android)](https://github.com/cwuom/NeriPlayer)
+桌面端刻意保持与 [Mov. Android](../app)
 的行为一致：
 
 - **同步协议互通**：ProtoBuf 字段号与 Android `SyncDataModels.kt` 的
@@ -424,7 +365,7 @@ SAF 目录、安全模式等）不在桌面端范围内；桌面端仍在持续�
 
 ## GitHub / WebDAV 同步 / Cloud Sync
 
-NeriPlayer Desktop 支持将本地元数据同步到 **用户自己的 GitHub 仓库**
+Mov. Desktop 支持将本地元数据同步到 **用户自己的 GitHub 仓库**
 或 WebDAV 远端文件，配置入口在「设置 → 备份与同步」。
 
 当前同步对象：
@@ -512,7 +453,7 @@ NeriPlayer Desktop 支持将本地元数据同步到 **用户自己的 GitHub �
   侧栏会出现 `Debug` 页。
 - Debug 页可查看实时日志、崩溃报告，并一键导出调试报告；
   「设置 → 日志」可开启持久文件日志并调整级别。
-- 前往 [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues)
+- 前往 [Issues](https://github.com/restinnotes/Mov/issues)
   按模板提供：操作系统与版本、应用版本（设置页可复制构建信息）、
   复现步骤与关键日志。
 
@@ -545,7 +486,7 @@ NeriPlayer Desktop 支持将本地元数据同步到 **用户自己的 GitHub �
 
 ## 隐私与数据 / Privacy
 
-- NeriPlayer Desktop 不提供公共云端媒体分发服务，也不接入广告 SDK、
+- Mov. Desktop 不提供公共云端媒体分发服务，也不接入广告 SDK、
   第三方统计或崩溃分析 SDK。
 - 歌单、收藏、最近播放、播放统计、下载文件、设置与授权信息
   默认保存在本机。
@@ -564,6 +505,10 @@ NeriPlayer Desktop 支持将本地元数据同步到 **用户自己的 GitHub �
 ## 鸣谢 / Reference
 
 <table>
+<tr>
+  <td><a href="https://github.com/cwuom/NeriPlayer-Desktop">NeriPlayer Desktop</a></td>
+  <td>桌面端上游项目</td>
+</tr>
 <tr>
   <td><a href="https://github.com/cwuom/NeriPlayer">NeriPlayer (Android)</a></td>
   <td>✨ 一个把多源在线播放、本地管理、歌词体验和自建同步做进原生 Android 的音频播放器 🎵</td>
@@ -605,7 +550,7 @@ NeriPlayer Desktop 支持将本地元数据同步到 **用户自己的 GitHub �
 
 ## 许可证 / License
 
-NeriPlayer Desktop 使用 **MIT** 开源许可证发布，
+Mov. Desktop 使用 **MIT** 开源许可证发布，
 详细条款请参阅 [LICENSE](./LICENSE)。
 
 > Android 端使用 GPL-3.0，两个仓库的许可证相互独立；
@@ -613,7 +558,7 @@ NeriPlayer Desktop 使用 **MIT** 开源许可证发布，
 
 ---
 
-# Contributing to NeriPlayer Desktop / 贡献指南
+# Contributing to Mov. Desktop / 贡献指南
 
 贡献前请先阅读完整的 [CONTRIBUTING.md](./CONTRIBUTING.md)
 与 [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)。

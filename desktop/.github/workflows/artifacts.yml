@@ -95,7 +95,7 @@ jobs:
       - name: Upload build metadata artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: NeriPlayer-build-metadata
+          name: Mov-build-metadata
           path: artifacts/build-metadata.txt
           if-no-files-found: error
           retention-days: 14
@@ -107,9 +107,9 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 60
     env:
-      NERI_BUILD_EPOCH: ${{ needs.prepare-build-metadata.outputs.build_epoch }}
-      NERI_BUILD_GIT_SHA: ${{ needs.prepare-build-metadata.outputs.build_git_sha }}
-      NERI_BUILD_UUID: ${{ needs.prepare-build-metadata.outputs.build_uuid }}
+      MOV_BUILD_EPOCH: ${{ needs.prepare-build-metadata.outputs.build_epoch }}
+      MOV_BUILD_GIT_SHA: ${{ needs.prepare-build-metadata.outputs.build_git_sha }}
+      MOV_BUILD_UUID: ${{ needs.prepare-build-metadata.outputs.build_uuid }}
     strategy:
       fail-fast: false
       matrix:
@@ -174,24 +174,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "Build UUID: ${NERI_BUILD_UUID}"
-          echo "Build git SHA: ${NERI_BUILD_GIT_SHA}"
-          echo "Build epoch: ${NERI_BUILD_EPOCH}"
+          echo "Build UUID: ${MOV_BUILD_UUID}"
+          echo "Build git SHA: ${MOV_BUILD_GIT_SHA}"
+          echo "Build epoch: ${MOV_BUILD_EPOCH}"
           {
             echo "### Build metadata (${{ matrix.artifact_name }})"
             echo ""
-            echo "- Build UUID: \`${NERI_BUILD_UUID}\`"
-            echo "- Build version seed: \`${NERI_BUILD_GIT_SHA:0:7}\`"
-            echo "- Shared epoch: \`${NERI_BUILD_EPOCH}\`"
+            echo "- Build UUID: \`${MOV_BUILD_UUID}\`"
+            echo "- Build version seed: \`${MOV_BUILD_GIT_SHA:0:7}\`"
+            echo "- Shared epoch: \`${MOV_BUILD_EPOCH}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NERI_BUILD_EPOCH: ${{ env.NERI_BUILD_EPOCH }}
-          NERI_BUILD_GIT_SHA: ${{ env.NERI_BUILD_GIT_SHA }}
-          NERI_BUILD_UUID: ${{ env.NERI_BUILD_UUID }}
+          MOV_BUILD_EPOCH: ${{ env.MOV_BUILD_EPOCH }}
+          MOV_BUILD_GIT_SHA: ${{ env.MOV_BUILD_GIT_SHA }}
+          MOV_BUILD_UUID: ${{ env.MOV_BUILD_UUID }}
         with:
           args: --target ${{ matrix.target }}
 
@@ -200,9 +200,9 @@ jobs:
         run: |
           mkdir -p artifacts
           {
-            echo "build_uuid=${NERI_BUILD_UUID}"
-            echo "build_git_sha=${NERI_BUILD_GIT_SHA}"
-            echo "build_epoch=${NERI_BUILD_EPOCH}"
+            echo "build_uuid=${MOV_BUILD_UUID}"
+            echo "build_git_sha=${MOV_BUILD_GIT_SHA}"
+            echo "build_epoch=${MOV_BUILD_EPOCH}"
             echo "artifact_name=${{ matrix.artifact_name }}"
             echo "target=${{ matrix.target }}"
             echo "github_sha=${{ github.sha }}"
@@ -228,7 +228,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: NeriPlayer-${{ matrix.artifact_name }}
+          name: Mov-${{ matrix.artifact_name }}
           path: artifacts/*
           if-no-files-found: warn
           retention-days: 3

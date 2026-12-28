@@ -2,7 +2,7 @@
 param(
     [int]$DurationSeconds = 60,
     [int]$IntervalSeconds = 2,
-    [string]$ProcessName = 'NeriPlayer'
+    [string]$ProcessName = 'mov-desktop'
 )
 
 $ErrorActionPreference = 'Stop'

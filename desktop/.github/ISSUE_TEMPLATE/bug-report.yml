@@ -1,5 +1,5 @@
 name: Bug report / 问题报告
-description: 报告可复现的问题，帮助我们改进 NeriPlayer Desktop / Report a reproducible problem
+description: 报告可复现的问题，帮助我们改进 Mov. Desktop / Report a reproducible problem
 title: "[Bug] "
 labels: ["bug"]
 
@@ -7,10 +7,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢你报告 NeriPlayer Desktop 的问题
+        感谢你报告 Mov. Desktop 的问题
         请完整填写复现信息，并在日志、截图中移除隐私数据
 
-        Thank you for reporting an issue with NeriPlayer Desktop
+        Thank you for reporting an issue with Mov. Desktop
         Please provide complete reproduction details and remove private data from logs or screenshots
 
   - type: textarea
@@ -170,7 +170,7 @@ body:
     attributes:
       label: 提交前确认 / Confirmation
       options:
-        - label: 我已搜索 [Issue Tracker](https://github.com/cwuom/NeriPlayer-Desktop/issues)，没有发现相同问题 / I searched the Issue Tracker and found no duplicate
+        - label: 我已搜索 [Issue Tracker](https://github.com/restinnotes/Mov/issues)，没有发现相同问题 / I searched the Issue Tracker and found no duplicate
           required: true
         - label: 我已尽可能在最新 Release 或 CI 构建中复现问题 / I reproduced the issue on the latest Release or CI build when possible
           required: true

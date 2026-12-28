@@ -55,13 +55,13 @@ jobs:
           build_version="${build_git_sha:0:7}.${build_timestamp}"
           build_uuid="$(python3 -c 'import uuid; print(uuid.uuid4())')"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            release_tag="NeriPlayer-${build_git_sha:0:7}.${build_timestamp}"
+            release_tag="Mov-${build_git_sha:0:7}.${build_timestamp}"
             release_title="$release_tag"
             is_tag_release=false
-            previous_tag_pattern='refs/tags/NeriPlayer-*'
+            previous_tag_pattern='refs/tags/Mov-*'
           else
             release_tag="${{ github.ref_name }}"
-            release_title="NeriPlayer ${release_tag#v}"
+            release_title="Mov ${release_tag#v}"
             is_tag_release=true
             previous_tag_pattern='refs/tags/v*'
           fi
@@ -117,7 +117,7 @@ jobs:
       - name: Persist build metadata artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: NeriPlayer-build-metadata-${{ steps.build_metadata.outputs.release_tag }}
+          name: Mov-build-metadata-${{ steps.build_metadata.outputs.release_tag }}
           path: artifacts/build-metadata.txt
           if-no-files-found: error
           retention-days: 30
@@ -142,7 +142,7 @@ jobs:
           const cargoLock = fs.readFileSync('src-tauri/Cargo.lock', 'utf8')
           const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
           const lockPackage = cargoLock.match(
-            /\[\[package\]\]\s+name = "neri-player-desktop"\s+version = "([^"]+)"/m,
+            /\[\[package\]\]\s+name = "mov-desktop"\s+version = "([^"]+)"/m,
           )?.[1]
           const expectedTag = `v${packageJson.version}`
 
@@ -172,9 +172,9 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     env:
-      NERI_BUILD_EPOCH: ${{ needs.validate.outputs.build_epoch }}
-      NERI_BUILD_GIT_SHA: ${{ needs.validate.outputs.build_git_sha }}
-      NERI_BUILD_UUID: ${{ needs.validate.outputs.build_uuid }}
+      MOV_BUILD_EPOCH: ${{ needs.validate.outputs.build_epoch }}
+      MOV_BUILD_GIT_SHA: ${{ needs.validate.outputs.build_git_sha }}
+      MOV_BUILD_UUID: ${{ needs.validate.outputs.build_uuid }}
     strategy:
       fail-fast: false
       matrix:
@@ -389,7 +389,7 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: NeriPlayer-${{ matrix.artifact_name }}-${{ needs.validate.outputs.release_tag }}
+          name: Mov-${{ matrix.artifact_name }}-${{ needs.validate.outputs.release_tag }}
           path: artifacts/${{ matrix.artifact_name }}/
           if-no-files-found: error
           retention-days: 7
@@ -413,7 +413,7 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: NeriPlayer-*-${{ needs.validate.outputs.release_tag }}
+          pattern: Mov-*-${{ needs.validate.outputs.release_tag }}
           path: release-assets
           merge-multiple: true
 
@@ -441,17 +441,14 @@ jobs:
           done
 
           cat > macOS-install.txt <<'EOF'
-          NeriPlayer for macOS uses a free ad-hoc signature and is not notarized by Apple.
+          Mov for macOS uses a free ad-hoc signature and is not notarized by Apple.
 
           First launch:
-          1. Drag NeriPlayer.app into Applications
+          1. Drag the Mov. application into Applications
           2. Try to open it once
           3. Open System Settings > Privacy & Security
-          4. Click Open Anyway for NeriPlayer
+          4. Click Open Anyway for Mov
 
-          Terminal fallback:
-          xattr -dr com.apple.quarantine "/Applications/NeriPlayer.app"
-          open "/Applications/NeriPlayer.app"
           EOF
           cp macOS-install.txt release-assets/macOS-install.txt
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
