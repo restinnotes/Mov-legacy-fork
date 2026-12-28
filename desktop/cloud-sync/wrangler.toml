@@ -1,13 +1,15 @@
 name = "mov-cloud-sync"
 main = "src/index.ts"
 compatibility_date = "2025-04-15"
+workers_dev = true
+preview_urls = false
 
 routes = [
   { pattern = "sync.restinnotes.me", custom_domain = true }
 ]
 
 [vars]
-PUBLIC_ORIGIN = "https://sync.restinnotes.me"
+PUBLIC_ORIGIN = "https://mov-cloud-sync.restinnotes.workers.dev"
 
 [[d1_databases]]
 binding = "DB"
